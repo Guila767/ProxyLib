@@ -1,0 +1,7 @@
+#include <windows.h>
+
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+
+#define IDR_DLL 1001
+
+1 ICON "ICON1_1.ico"
