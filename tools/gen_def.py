@@ -4,7 +4,7 @@ import os
 import shutil
 from io import StringIO
 from pathlib import Path
-from typing import NamedTuple, Optional, List
+from typing import NamedTuple, Optional, List, Literal
 
 
 import pefile
@@ -17,8 +17,9 @@ MACHINE_X86  = 0x014c
 MACHINE_X64  = 0x8664
 MACHINE_ARM64= 0xaa64
 
-THUNK_MACRO_INCLUDE = "thunk_macros.inc"
-THUNK_MACRO_FILE_REL = Path("tools") / THUNK_MACRO_INCLUDE
+MASM_THUNK_MACRO_INCLUDE = "thunk_macros_masm.inc"
+NASM_THUNK_MACRO_INCLUDE  = "thunk_macros_nasm.inc"
+INCLUDE_REL_PATH = Path("tools")
 
 # ---------------------------
 # Models
@@ -30,6 +31,8 @@ class ExportEntry(NamedTuple):
     rva: Optional[int]      # None if forwarder
     forwarder: Optional[str]
     is_code: bool           # heuristic (non-executable section)
+
+AsmDialect = Literal["masm", "nasm"]
 
 # ---------------------------
 #  PE Utilities
@@ -147,7 +150,10 @@ def sanitize_internal(sym: str) -> str:
             out.append("_")
     return "".join(out)
 
-def masm_hex(v: int) -> str:
+def get_include_rel_for(name: str) -> Path:
+    return INCLUDE_REL_PATH / name
+
+def fmt_hex_sufix(v: int) -> str:
     s = f"{v:X}h"
     if s[0] in "ABCDEF":
         s = "0" + s
@@ -177,41 +183,73 @@ def emit_def(path: Path, libname: str, entries: List[ExportEntry], internal_sym_
             cw.write_line(f"\t{sym} @{int(e.ordinal)} NONAME")
     cw.save(path)
 
-def emit_asm_thunks_x64(path: Path, blob_symbol: str,
-                        new_rvas: dict[tuple[Optional[str], int], int],
-                        internal_sym_for: dict[tuple[Optional[str], int], str]) -> None:
-    cw = CodeWriter(indent_unit="\t", newline="\n")
-    cw.write_line(f"include {THUNK_MACRO_INCLUDE}")
+def write_masm_setup_x64(cw: CodeWriter, symbol: str) -> None:
+    cw.write_line(f"include {get_include_rel_for(MASM_THUNK_MACRO_INCLUDE).as_posix()}")
     cw.blank_line()
     cw.write_line("OPTION PROLOGUE:NONE")
     cw.write_line("OPTION EPILOGUE:NONE")
     cw.blank_line()
-    cw.write_line(f"EXTERN {blob_symbol}:BYTE")
+    cw.write_line(f"EXTERN {symbol}:BYTE")
     cw.blank_line()
     cw.write_line(".code")
-    for key, rva in sorted(new_rvas.items(), key=lambda kv: kv[0][1]):
-        label = internal_sym_for[key]
-        cw.write_line(f"THUNK {label}, {masm_hex(rva)}, {blob_symbol}")
-    cw.write_line("END")
-    cw.save(path)
 
-def emit_asm_thunks_x86(path: Path, blob_symbol: str,
-                        new_rvas: dict[tuple[Optional[str], int], int],
-                        internal_sym_for: dict[tuple[Optional[str], int], str]) -> None:
-    cw = CodeWriter(indent_unit="\t", newline="\n")
-    cw.write_line(f"include {THUNK_MACRO_INCLUDE}")
+def write_masm_setup_x86(cw: CodeWriter, symbol: str) -> None:
+    cw.write_line(f"include {get_include_rel_for(MASM_THUNK_MACRO_INCLUDE).as_posix()}")
     cw.blank_line()
     cw.write_line("OPTION PROLOGUE:NONE")
     cw.write_line("OPTION EPILOGUE:NONE")
+    cw.blank_line()
     cw.write_line(".386")
     cw.write_line(".model flat, stdcall")
     cw.blank_line()
-    cw.write_line(f"EXTERN {blob_symbol}:BYTE")
+    cw.write_line(f"EXTERN {symbol}:BYTE")
     cw.blank_line()
     cw.write_line(".code")
+
+def write_nasm_setup_x64(cw: CodeWriter, symbol: str) -> None:
+    cw.write_line(f"include {get_include_rel_for(NASM_THUNK_MACRO_INCLUDE).as_posix()}")
+    cw.blank_line()
+    cw.write_line("default rel")
+    cw.write_line(f"extern {symbol}:BYTE")
+    cw.blank_line()
+    cw.write_line("section .text align=16")
+
+def write_nasm_setup_x86(cw: CodeWriter, symbol: str) -> None:
+    cw.write_line(f"include {get_include_rel_for(NASM_THUNK_MACRO_INCLUDE).as_posix()}")
+    cw.blank_line()
+    cw.write_line(f"extern {symbol}:BYTE")
+    cw.blank_line()
+    cw.write_line(".code")
+
+def emit_asm_thunks_x64(path: Path, dialect: AsmDialect,
+                        blob_symbol: str,
+                        new_rvas: dict[tuple[Optional[str], int], int],
+                        internal_sym_for: dict[tuple[Optional[str], int], str]) -> None:
+    cw = CodeWriter(indent_unit="\t", newline="\n")
+    if dialect == "masm":
+        write_masm_setup_x64(cw, blob_symbol)
+    else:
+        write_nasm_setup_x64(cw, blob_symbol)
     for key, rva in sorted(new_rvas.items(), key=lambda kv: kv[0][1]):
         label = internal_sym_for[key]
-        cw.write_line(f"THUNK {label}, {masm_hex(rva)}, {blob_symbol}")
+        cw.write_line(f"THUNK {label}, {fmt_hex_sufix(rva)}, {blob_symbol}")
+    if dialect == "masm":
+        cw.write_line("END")
+    cw.save(path)
+
+def emit_asm_thunks_x86(path: Path, dialect: AsmDialect,
+                        blob_symbol: str,
+                        new_rvas: dict[tuple[Optional[str], int], int],
+                        internal_sym_for: dict[tuple[Optional[str], int], str]) -> None:
+    cw = CodeWriter(indent_unit="\t", newline="\n")
+    if dialect == "masm":
+        write_masm_setup_x86(cw, blob_symbol)
+    else:
+        write_nasm_setup_x86(cw, blob_symbol)
+
+    for key, rva in sorted(new_rvas.items(), key=lambda kv: kv[0][1]):
+        label = internal_sym_for[key]
+        cw.write_line(f"THUNK {label}, {fmt_hex_sufix(rva)}, {blob_symbol}")
     cw.write_line("END")
     cw.save(path)
 
@@ -228,6 +266,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out-json", default=None, help="(Opcional) Dump JSON do mapa de RVAs.")
     ap.add_argument("--libname", default=None, help="Nome de biblioteca no .def (padrão: nome base do source_dll).")
     ap.add_argument("--blob-symbol", default="g_reflect_blob", help="Símbolo do blob na DLL proxy (default: g_reflect_blob).")
+    ap.add_argument("--asm-dialect", default="masm", choices=["masm", "nasm"], help="Dialeto ASM a ser usado (padrão: masm).")
     args = ap.parse_args(argv)
 
     if args.debug:
@@ -235,11 +274,12 @@ def main(argv: list[str]) -> int:
         debugpy.listen(5678)
         debugpy.wait_for_client()
         breakpoint()
-
-    script_macro_file = Path(__file__).parent.resolve() / THUNK_MACRO_INCLUDE
+    
+    macro_include = MASM_THUNK_MACRO_INCLUDE if args.asm_dialect == "masm" else NASM_THUNK_MACRO_INCLUDE
+    script_macro_file = Path(__file__).parent.resolve() / macro_include
     if script_macro_file.exists() is False:
         raise FileNotFoundError(f"Macro file '{script_macro_file}' not found.")
-    macro_dest_file = Path(THUNK_MACRO_FILE_REL).resolve()
+    macro_dest_file = get_include_rel_for(macro_include).resolve()
     macro_dest_file.parent.mkdir(parents=True, exist_ok=True)
     # copy file
     shutil.copy(script_macro_file, macro_dest_file)
@@ -289,9 +329,9 @@ def main(argv: list[str]) -> int:
     emit_def(out_def, libname, final_exports, internal_sym_for)
 
     if machine == "x64":
-        emit_asm_thunks_x64(out_asm, args.blob_symbol, new_rvas, internal_sym_for)
+        emit_asm_thunks_x64(out_asm, args.asm_dialect, args.blob_symbol, new_rvas, internal_sym_for)
     elif machine == "x86":
-        emit_asm_thunks_x86(out_asm, args.blob_symbol, new_rvas, internal_sym_for)
+        emit_asm_thunks_x86(out_asm, args.asm_dialect, args.blob_symbol, new_rvas, internal_sym_for)
     else:
         raise SystemExit(f"Arquitetura {machine} ainda não suportada.")
 

@@ -1,40 +1,38 @@
 cmake_minimum_required(VERSION 3.20)
-project(DllProxy LANGUAGES C CXX ASM_MASM)  # <— habilita MASM
+project(DllProxy LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 # --- Configs ---
-set(PROXY_SOURCE_DLL "version.dll" CACHE STRING "DLL de origem")
-set(PROXY_LOG_LEVEL "INFO" CACHE STRING "Log level [OFF,ERROR,WARN,INFO,DEBUG,TRACE]")
-set_property(CACHE PROXY_LOG_LEVEL PROPERTY STRINGS OFF ERROR WARN INFO DEBUG TRACE)
-option(EXPORT_DUMMY "Exportar DummyExport" OFF)
-option(BUILD_LOADER "Build loader executable" OFF)
+set(PROXY_SOURCE_DLL "version.dll" CACHE STRING "Source DLL to proxy")
 option(PROXY_ENABLE_CONSOLE "Attach console for logs" OFF)
+option(PROXY_ENABLE_LOG "Enable logging" OFF)
 option(PROXY_INIT_LAZY "Don't initialize payload at PROCESS_ATTACH (else: first call)" OFF)
-option(PROXY_LINK_MAP "Emit link map file" OFF)
+option(PROXY_LINK_MAP "Emits link map file" OFF)
+option(EXPORT_DUMMY "Export dummy symbol" OFF)
+option(BUILD_LOADER "Build debugger loader executable" OFF)
 
 # --- Setup ---
 set(PROXY_DLL_NAME ${PROXY_SOURCE_DLL})
 # remove file extension
 string(REPLACE ".dll" "" PROXY_DLL_NAME ${PROXY_DLL_NAME})
+
 if (${BUILD_LOADER})
   set (EXPORT_DUMMY TRUE)
 endif()
 
-set(_LOG_NUM 3)
-if(PROXY_LOG_LEVEL STREQUAL "OFF")
-  set(_LOG_NUM 0)
-elseif(PROXY_LOG_LEVEL STREQUAL "ERROR")
-  set(_LOG_NUM 1)
-elseif(PROXY_LOG_LEVEL STREQUAL "WARN")
-  set(_LOG_NUM 2)
-elseif(PROXY_LOG_LEVEL STREQUAL "INFO")
-  set(_LOG_NUM 3)
-elseif(PROXY_LOG_LEVEL STREQUAL "DEBUG")
-  set(_LOG_NUM 4)
-elseif(PROXY_LOG_LEVEL STREQUAL "TRACE")
-  set(_LOG_NUM 5)
+if (MSVC OR CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
+  set(MSVC_LIKE TRUE)
+else()
+  set(MSVC_LIKE FALSE)
+endif()
+set(ASM_DIALECT $<IF:$<BOOL:${MSVC_LIKE}>,masm,nasm>)
+
+if (MSVC_LIKE)
+  enable_language(ASM_MASM)
+else()
+  enable_language(ASM_NASM)
 endif()
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -67,7 +65,7 @@ set(OUT_DEF  ${CMAKE_CURRENT_BINARY_DIR}/proxy_exports.def)
 set(OUT_ASM  ${CMAKE_CURRENT_BINARY_DIR}/proxy_thunks.asm)
 set(OUT_JSON ${CMAKE_CURRENT_BINARY_DIR}/proxy_map.json)
 
-# 1) Generate .def + .asm (stubs)
+# Generate .def + .asm (stubs)
 add_custom_command(
   OUTPUT ${OUT_DEF} ${OUT_ASM} ${OUT_JSON}
   COMMAND ${CMAKE_COMMAND} -E env PYTHONUNBUFFERED=1
@@ -78,24 +76,37 @@ add_custom_command(
             --libname ${PROXY_DLL_NAME}
             --out-asm ${OUT_ASM}
             --out-json ${OUT_JSON}
+            --asm-dialect ${ASM_DIALECT}
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_def.py
-  COMMENT "Gerando exports (.def) e thunks (.asm) a partir de ${PROXY_SOURCE_DLL}..."
+  COMMENT "Creating (.def) and thunks (.asm) from ${PROXY_SOURCE_DLL}..."
   VERBATIM
 )
 
-# 2) Marks the .asm as "generated" and uses it as a source; CMake calls MASM
-set_source_files_properties(${OUT_ASM} PROPERTIES GENERATED TRUE)
+# Marks the generated files as "generated" for use as a source;
+set_source_files_properties(${OUT_ASM} ${OUT_DEF} PROPERTIES GENERATED TRUE)
 
+# Set the appropriate language and object format for the generated files
+if (NOT MSVC_LIKE)
+  if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set_source_files_properties("${OUT_ASM}" PROPERTIES LANGUAGE ASM_NASM NASM_OBJ_FORMAT win64)
+  else()
+    set_source_files_properties("${OUT_ASM}" PROPERTIES LANGUAGE ASM_NASM NASM_OBJ_FORMAT win32)
+  endif()
+else()
+  set_source_files_properties("${OUT_ASM}" PROPERTIES LANGUAGE ASM_MASM)
+endif()
+
+# --- Proxy Library ---
 add_library(proxy_library SHARED
   src/proxy_lib.cpp
-  src/reflect_blob.c
+  src/reflect_section.c
   src/resources/resource.rc
   ${OUT_ASM}
 )
 target_compile_definitions(proxy_library 
   PRIVATE 
     REFLECT_SIZE=${REFLECT_SIZE_HEX}
-    PROXY_LOG_LEVEL=${_LOG_NUM}
+    $<$<BOOL:${PROXY_ENABLE_LOG}>:PROXY_LOG_ENABLE=1>
     $<$<BOOL:${PROXY_ENABLE_CONSOLE}>:PROXY_LOG_TO_CONSOLE=1>
     $<$<BOOL:${PROXY_INIT_EAGER}>:PROXY_INIT_EAGER=1>
     $<IF:$<BOOL:${EXPORT_DUMMY}>,__EXPORT_DUMMY,>
@@ -104,36 +115,61 @@ target_compile_definitions(proxy_library
 )
 target_link_libraries(proxy_library PRIVATE rl)
 
-if(MSVC)
-  target_compile_options(proxy_library PRIVATE 
-    # C/C++
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Debug>>:/Od>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/O2>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:RelWithDebInfo>>:/O2 /Zi>
-    # MASM
-    $<$<AND:$<COMPILE_LANGUAGE:ASM_MASM>,$<CONFIG:Debug>>:/Zi>
-  )
-  target_link_options(proxy_library PRIVATE 
-    $<$<CONFIG:Release>:/LTCG /DEBUG:FULL> 
-    $<$<CONFIG:Debug>:/DEBUG:FULL>
-  )
-endif()
+target_compile_options(proxy_library PRIVATE
+  # C/C++ — MSVC-like
+  $<$<AND:$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>,$<BOOL:${MSVC_LIKE}>,$<CONFIG:Debug>>:/Od /Zi>
+  $<$<AND:$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>,$<BOOL:${MSVC_LIKE}>,$<CONFIG:Release>>:/O2>
+  $<$<AND:$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>,$<BOOL:${MSVC_LIKE}>,$<CONFIG:RelWithDebInfo>>:/O2 /Zi>
 
+  # C/C++ — GNU-like (MinGW/Clang posix)
+  $<$<AND:$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>,$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:Debug>>:-O0 -g>
+  $<$<AND:$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>,$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:Release>>:-O2>
+  $<$<AND:$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>,$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:RelWithDebInfo>>:-O2 -g>
+
+  # ASM — MASM (Debug)
+  $<$<AND:$<COMPILE_LANGUAGE:ASM_MASM>,$<BOOL:${MSVC_LIKE}>,$<CONFIG:Debug>>:/Zi>
+
+  # ASM — NASM (Debug)
+  $<$<AND:$<COMPILE_LANGUAGE:ASM_NASM>,$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:Debug>>:-g>
+)
+
+target_link_options(proxy_library PRIVATE
+  # MSVC-like
+  $<$<AND:$<BOOL:${MSVC_LIKE}>,$<CONFIG:Release>>:/LTCG /DEBUG:FULL>
+  $<$<AND:$<BOOL:${MSVC_LIKE}>,$<CONFIG:Debug>>:/DEBUG:FULL>
+
+  # GNU-like (símbolos de depuração)
+  $<$<AND:$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:Debug>>:-g>
+  $<$<AND:$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:RelWithDebInfo>>:-g>
+)
 if(PROXY_LINK_MAP)
-  target_link_options(proxy_library PRIVATE
-    "/MAP:${CMAKE_CURRENT_BINARY_DIR}/${PROXY_DLL_NAME}.map" "/MAPINFO:SECTIONS"
-  )
+  if(${MSVC_LIKE})
+    target_link_options(proxy_library PRIVATE
+      "/MAP:${CMAKE_CURRENT_BINARY_DIR}/${PROXY_DLL_NAME}.map" "/MAPINFO:SECTIONS"
+    )
+  else()
+    target_link_options(proxy_library PRIVATE
+      "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/${PROXY_DLL_NAME}.map"
+    )
+  endif()
 endif()
 
 # 3) Link flags
-target_link_options(proxy_library PRIVATE
-  "/SECTION:.reflect,ERW"
-  "/INCLUDE:g_reflect_blob"
-  "/DEF:${OUT_DEF}"
-)
+if(${MSVC_LIKE})
+  target_link_options(proxy_library PRIVATE
+    "/SECTION:.reflect,ERW"
+    "/INCLUDE:g_reflect_blob"
+    "/DEF:${OUT_DEF}"
+  )
+else()
+  target_sources(proxy_library PRIVATE ${OUT_DEF})
+  target_link_options(proxy_library PRIVATE
+    "-Wl,--undefined=g_reflect_blob"
+  )
+endif()
 set_property(TARGET proxy_library PROPERTY LINK_DEPENDS ${OUT_DEF})
 
-# 4) masm includes
+# 4) asm includes
 target_include_directories(proxy_library PRIVATE ${CMAKE_SOURCE_DIR}/tools)
 
 # 5) output name
