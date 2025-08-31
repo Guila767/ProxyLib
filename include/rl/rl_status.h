@@ -43,6 +43,9 @@ typedef LONG NTSTATUS;
 #ifndef STATUS_DLL_INIT_FAILED
 #define STATUS_DLL_INIT_FAILED           ((NTSTATUS)0xC0000142L)
 #endif
+#ifndef STATUS_BUFFER_TOO_SMALL
+#define STATUS_BUFFER_TOO_SMALL          ((NTSTATUS)0xC0000023L)
+#endif
 
 // Helpers
 #define RL_RETURN_IF_NOT(cond, status)  do { if (!(cond)) return (status); } while(0)

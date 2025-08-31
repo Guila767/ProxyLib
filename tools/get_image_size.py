@@ -21,13 +21,13 @@ def find_dll(dll_name: str, arch: str) -> str:
     cand = pathlib.Path(system_dir(arch), dll_name)
     if cand.is_file():
         return str(cand)
-    raise FileNotFoundError(f"Não encontrei: {dll_name}")
+    raise FileNotFoundError(f"Not found: {dll_name}")
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dll")
     ap.add_argument("--arch", choices=["x86","x64","arm64"], required=True)
-    ap.add_argument("--align", type=int, default=0)  # 0 => usa SectionAlignment do PE (mín. 0x1000)
+    ap.add_argument("--align", type=int, default=0)  # 0 => PE SectionAlignment (min. 0x1000)
     args = ap.parse_args()
 
     path = find_dll(args.dll, args.arch)
@@ -37,7 +37,7 @@ def main():
     align = max(0x1000, args.align or sec_align)
 
     out = align_up(size_image, align)
-    # imprime em hexa (C literal)
+    # hex c literal
     print(f"0x{out:X}")
 
 if __name__ == "__main__":

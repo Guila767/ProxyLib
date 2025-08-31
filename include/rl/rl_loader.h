@@ -11,7 +11,7 @@ typedef struct RL_IMAGE {
     union {
         BYTE*            buffer;     // raw file bytes (optional if caller provides already-parsed headers)
         HMODULE          image;      // if loaded via LoadLibrary, you can provide the HMODULE here
-    } src_module;
+    } src_image;
     bool               src_is_image;
     SIZE_T             src_size;
     BYTE*              base;           // destination base in memory (e.g., your .reflect)
@@ -34,7 +34,7 @@ NTSTATUS RlLoadImageFromFileA(LPCSTR path, RL_IMAGE* img_out);
 NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out);
 
 // ---- Phase 1: map/copy headers + sections to a provided base ----
-NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base);
+NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size);
 
 // ---- Phase 2: relocations (BASERELOC) ----
 NTSTATUS RlApplyRelocations(RL_IMAGE* img);

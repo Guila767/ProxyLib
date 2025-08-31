@@ -1,10 +1,8 @@
-#pragma message("**reflect_blob.c **")
+#pragma message("**reflect_blob.c**")
 
 #ifndef REFLECT_SIZE
-#define REFLECT_SIZE 0x200000
+#define REFLECT_SIZE 0x20000
 #endif
-
-const int REFLECT_SIZE_COMPILED = REFLECT_SIZE;
 
 #pragma section(".reflect")
 

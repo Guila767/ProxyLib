@@ -1,30 +1,39 @@
 import argparse
 import json
 import os
+import shutil
 from io import StringIO
 from pathlib import Path
 from typing import NamedTuple, Optional, List
 
+
 import pefile
 
 # ---------------------------
-# Modelos
-# ---------------------------
-
-class ExportEntry(NamedTuple):
-    name: Optional[str]     # None => export somente por ordinal
-    ordinal: int
-    rva: Optional[int]      # None se for forwarder
-    forwarder: Optional[str]
-    is_code: bool           # heurística (seção não-executável)
-
-# ---------------------------
-# Utilidades PE
+# Constants
 # ---------------------------
 
 MACHINE_X86  = 0x014c
 MACHINE_X64  = 0x8664
 MACHINE_ARM64= 0xaa64
+
+THUNK_MACRO_INCLUDE = "thunk_macros.inc"
+THUNK_MACRO_FILE_REL = Path("tools") / THUNK_MACRO_INCLUDE
+
+# ---------------------------
+# Models
+# ---------------------------
+
+class ExportEntry(NamedTuple):
+    name: Optional[str]     # None for ordinal-only
+    ordinal: int
+    rva: Optional[int]      # None if forwarder
+    forwarder: Optional[str]
+    is_code: bool           # heuristic (non-executable section)
+
+# ---------------------------
+#  PE Utilities
+# ---------------------------
 
 def get_machine(pe: pefile.PE) -> str:
     m = pe.FILE_HEADER.Machine
@@ -65,7 +74,7 @@ def read_exports(pe: pefile.PE) -> List[ExportEntry]:
     return out
 
 # ---------------------------
-# CodeWriter simples
+#  Simple code writer formatter
 # ---------------------------
 
 class CodeWriter:
@@ -126,7 +135,7 @@ class CodeWriter:
         Path(path).write_text(text_nl, encoding="utf-8")
 
 # ---------------------------
-# Emissão (.def e .asm)
+# Emit (.def e .asm)
 # ---------------------------
 
 def sanitize_internal(sym: str) -> str:
@@ -150,16 +159,14 @@ def emit_def(path: Path, libname: str, entries: List[ExportEntry], internal_sym_
     cw.write_line("EXPORTS")
     for e in sorted(entries, key=lambda x: x.ordinal):
         if e.forwarder:
-            # melhor: forwarder direto no .def (não precisa de thunk nem import lib)
-            if e.name:
+            if e.name: # write forwarder
                 cw.write_line(f"\t{e.name}={e.forwarder} @{int(e.ordinal)}")
             else:
-                # NONAME + forwarder é raro; se quiser suportar, remova o nome
                 cw.write_line(f"\t{internal_sym_for.get((e.name, e.ordinal), f'@{int(e.ordinal)}')}={e.forwarder} @{int(e.ordinal)}")
             continue
 
         if not e.is_code:
-            # pula dados (sem exportar)
+            # skip data (not exporting)
             continue
 
         key = (e.name, e.ordinal)
@@ -174,6 +181,8 @@ def emit_asm_thunks_x64(path: Path, blob_symbol: str,
                         new_rvas: dict[tuple[Optional[str], int], int],
                         internal_sym_for: dict[tuple[Optional[str], int], str]) -> None:
     cw = CodeWriter(indent_unit="\t", newline="\n")
+    cw.write_line(f"include {THUNK_MACRO_INCLUDE}")
+    cw.blank_line()
     cw.write_line("OPTION PROLOGUE:NONE")
     cw.write_line("OPTION EPILOGUE:NONE")
     cw.blank_line()
@@ -182,14 +191,7 @@ def emit_asm_thunks_x64(path: Path, blob_symbol: str,
     cw.write_line(".code")
     for key, rva in sorted(new_rvas.items(), key=lambda kv: kv[0][1]):
         label = internal_sym_for[key]
-        cw.write_line(f"PUBLIC {label}")
-        cw.write_line(f"{label} PROC")
-        with cw:
-            cw.write_line(f"lea     rax, {blob_symbol}")
-            cw.write_line(f"add     rax, {masm_hex(rva)}")
-            cw.write_line(f"jmp     rax")
-        cw.write_line(f"{label} ENDP")
-        cw.blank_line()
+        cw.write_line(f"THUNK {label}, {masm_hex(rva)}, {blob_symbol}")
     cw.write_line("END")
     cw.save(path)
 
@@ -197,6 +199,8 @@ def emit_asm_thunks_x86(path: Path, blob_symbol: str,
                         new_rvas: dict[tuple[Optional[str], int], int],
                         internal_sym_for: dict[tuple[Optional[str], int], str]) -> None:
     cw = CodeWriter(indent_unit="\t", newline="\n")
+    cw.write_line(f"include {THUNK_MACRO_INCLUDE}")
+    cw.blank_line()
     cw.write_line("OPTION PROLOGUE:NONE")
     cw.write_line("OPTION EPILOGUE:NONE")
     cw.write_line(".386")
@@ -207,14 +211,7 @@ def emit_asm_thunks_x86(path: Path, blob_symbol: str,
     cw.write_line(".code")
     for key, rva in sorted(new_rvas.items(), key=lambda kv: kv[0][1]):
         label = internal_sym_for[key]
-        cw.write_line(f"PUBLIC {label}")
-        cw.write_line(f"{label} PROC")
-        with cw:
-            cw.write_line(f"mov     eax, OFFSET {blob_symbol}")
-            cw.write_line(f"add     eax, {hex(rva)}")
-            cw.write_line(f"jmp     eax")
-        cw.write_line(f"{label} ENDP")
-        cw.blank_line()
+        cw.write_line(f"THUNK {label}, {masm_hex(rva)}, {blob_symbol}")
     cw.write_line("END")
     cw.save(path)
 
@@ -238,7 +235,15 @@ def main(argv: list[str]) -> int:
         debugpy.listen(5678)
         debugpy.wait_for_client()
         breakpoint()
-    
+
+    script_macro_file = Path(__file__).parent.resolve() / THUNK_MACRO_INCLUDE
+    if script_macro_file.exists() is False:
+        raise FileNotFoundError(f"Macro file '{script_macro_file}' not found.")
+    macro_dest_file = Path(THUNK_MACRO_FILE_REL).resolve()
+    macro_dest_file.parent.mkdir(parents=True, exist_ok=True)
+    # copy file
+    shutil.copy(script_macro_file, macro_dest_file)
+
     source_dll = Path(args.source_dll)
     if not source_dll.is_absolute() and source_dll.exists() is False:
         source_dll = get_known_dll(args.source_dll)
@@ -248,25 +253,24 @@ def main(argv: list[str]) -> int:
     machine = get_machine(src_pe)
     exports = read_exports(src_pe)
 
-    # Filtra e monta mapas
     final_exports: List[ExportEntry] = []
     new_rvas: dict[tuple[Optional[str], int], int] = {}
     internal_sym_for: dict[tuple[Optional[str], int], str] = {}
 
     for e in exports:
-        # Forwarders serão emitidos direto no .def
+        # Forwarders are emitted on .def
         if e.forwarder:
             final_exports.append(e)
             continue
         if e.rva is None:
             continue
         if not e.is_code:
-            # não gerar stub p/ dados
+            # skip data (not exporting)
             continue
 
         final_exports.append(e)
         key = (e.name, e.ordinal)
-        new_rvas[key] = e.rva                   # agora usamos RVA da imagem fonte, sem somar seção
+        new_rvas[key] = e.rva
         base = f"thunk_ord_{e.ordinal}"
         if e.name:
             base = f"thunk_{e.ordinal}"

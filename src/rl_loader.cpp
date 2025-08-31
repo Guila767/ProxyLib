@@ -3,6 +3,8 @@
 
 #include <memory>
 #include <cstring>
+#include <string>
+#include <string_view>
 #include <algorithm>
 
 static inline PIMAGE_NT_HEADERS RlPeNtHeaders(BYTE* base) {
@@ -14,6 +16,20 @@ static inline PIMAGE_NT_HEADERS RlPeNtHeaders(BYTE* base) {
     return nt;
 }
 
+static std::string Sys32Path(std::string_view name) {
+    char sysdir[MAX_PATH] {0};
+    GetSystemDirectoryA(sysdir, MAX_PATH);
+    return std::string(sysdir) + "\\" + std::string(name);
+}
+
+static inline SIZE_T AlignUp(SIZE_T v, SIZE_T a) { return (v + (a - 1)) & ~(a - 1); }
+
+#ifdef _DEBUG
+#define RL_ASSERT(expr) do { if (!(expr)) { __debugbreak(); } } while (0)
+#else
+#define RL_ASSERT(expr) do { if (!(expr)) { /* handle assertion failure */ } } while (0)
+#endif
+
 void RlZero(RL_IMAGE* img) {
     if (!img) return;
     std::memset(img, 0, sizeof(*img));
@@ -22,11 +38,11 @@ void RlZero(RL_IMAGE* img) {
 void RlFreeLoadedImage(RL_IMAGE* img) {
     if (!img) return;
     if (img->src_is_image) {
-        FreeLibrary(img->src_module.image);
-        img->src_module.image = nullptr;
+        FreeLibrary(img->src_image.image);
+        img->src_image.image = nullptr;
     } else {
-        VirtualFree(img->src_module.buffer, 0, MEM_RELEASE);
-        img->src_module.buffer = nullptr;
+        VirtualFree(img->src_image.buffer, 0, MEM_RELEASE);
+        img->src_image.buffer = nullptr;
     }
     img->src_size = 0;
 }
@@ -60,7 +76,7 @@ NTSTATUS RlLoadImageFromFileA(LPCSTR path, RL_IMAGE* img_out) {
     auto nt = RlPeNtHeaders(buf);
     if (!nt) { VirtualFree(buf, 0, MEM_RELEASE); return STATUS_INVALID_IMAGE_FORMAT; }
 
-    img_out->src_module.buffer  = buf;
+    img_out->src_image.buffer  = buf;
     img_out->src_is_image       = false;
     img_out->src_size           = size;
     img_out->dos                = reinterpret_cast<PIMAGE_DOS_HEADER>(buf);
@@ -75,10 +91,9 @@ NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
     RL_RETURN_IF_NOT(dllName && img_out, STATUS_INVALID_PARAMETER);
     RlZero(img_out);
 
-    // ideal: passe caminho absoluto de System32 para evitar redirecionamento WOW64
-    // ex.: GetSystemDirectoryA + "\\" + dllName (ou "Sysnative" se for 32-bit querendo a 64-bit).
+    auto abs_path = Sys32Path(std::string_view(dllName));
     HMODULE mod = LoadLibraryExA(
-        dllName, nullptr,
+        abs_path.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_SYSTEM32 | DONT_RESOLVE_DLL_REFERENCES
     );
     if (!mod) return STATUS_NOT_FOUND;
@@ -89,7 +104,7 @@ NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
     auto nt = reinterpret_cast<PIMAGE_NT_HEADERS>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) { FreeLibrary(mod); return STATUS_INVALID_IMAGE_FORMAT; }
 
-    img_out->src_module.image = mod;           // será liberado por FreeLibrary
+    img_out->src_image.image = mod;           // será liberado por FreeLibrary
     img_out->src_is_image     = true;
     img_out->src_size         = nt->OptionalHeader.SizeOfImage;
     img_out->dos              = dos;
@@ -101,33 +116,63 @@ NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
 }
 
 // ---- Phase 1: map/copy into target_base ----
-NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base) {
+NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
     RL_RETURN_IF_NOT(img && img->nt && target_base, STATUS_INVALID_PARAMETER);
-    
-    const BYTE* src_bytes = img->src_is_image ? reinterpret_cast<BYTE*>(img->src_module.image) : img->src_module.buffer;
+
+    // Base da origem (única)
+    const BYTE* src_bytes = img->src_is_image
+        ? reinterpret_cast<const BYTE*>(img->src_image.image)  // SEC_IMAGE
+        : img->src_image.buffer;                                // bytes crus
     if (!src_bytes) return STATUS_INVALID_PARAMETER;
-    
-    img->base = reinterpret_cast<BYTE*>(target_base);
-    img->delta = (ULONG_PTR)(img->base) - (ULONG_PTR)(img->nt->OptionalHeader.ImageBase);
 
-    // Copy headers
-    SIZE_T hdr_size = img->nt->OptionalHeader.SizeOfHeaders;
-    std::memcpy(img->base, src_bytes, hdr_size);
+    BYTE* dst_base = reinterpret_cast<BYTE*>(target_base);
+    const SIZE_T size_image = img->nt->OptionalHeader.SizeOfImage;
+    const SIZE_T size_headers = img->nt->OptionalHeader.SizeOfHeaders;
+    const SIZE_T file_align = img->nt->OptionalHeader.FileAlignment;
 
-    // Copy sections (and zero-fill VirtualSize > RawSize)
+    // 0) o blob precisa caber a imagem inteira
+    if (target_size < size_image) return STATUS_BUFFER_TOO_SMALL;
+
+    // 1) headers
+    std::memcpy(dst_base, src_bytes, size_headers);
+
+    // 2) seções
     auto sec = IMAGE_FIRST_SECTION(img->nt);
     for (WORD i = 0; i < img->nt->FileHeader.NumberOfSections; ++i, ++sec) {
-        BYTE* dst = img->base + sec->VirtualAddress;
-        const BYTE* src = src_bytes + sec->PointerToRawData;
-        SIZE_T raw  = sec->SizeOfRawData;
-        SIZE_T virt = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : raw;
-        if (raw && sec->PointerToRawData) {
-            std::memcpy(dst, src, raw);
+        const DWORD va = sec->VirtualAddress;
+        const DWORD raw = sec->SizeOfRawData;
+        const DWORD virt = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : raw;
+
+        // bound por imagem (não por blob; o blob já foi validado)
+        RL_ASSERT((SIZE_T)va + (SIZE_T)virt <= size_image);
+
+        BYTE* dst = dst_base + va;
+        const BYTE* src = nullptr;
+        SIZE_T      to_copy = 0;
+
+        if (img->src_is_image) {
+            // origem em layout de imagem (VA)
+            src = src_bytes + va;  // <<< usa a base correta
+            SIZE_T raw_aligned = AlignUp((SIZE_T)raw, (SIZE_T)file_align);
+            to_copy = raw ? std::min<SIZE_T>(virt, raw_aligned) : 0;
         }
-        if (virt > raw) {
-            std::memset(dst + raw, 0, virt - raw);
+        else {
+            // origem em layout de arquivo (RAW)
+            src = (raw && sec->PointerToRawData) ? (src_bytes + sec->PointerToRawData) : nullptr;
+            to_copy = (src ? std::min<SIZE_T>(raw, virt) : 0);
         }
+
+        if (to_copy) std::memcpy(dst, src, to_copy);
+        if (virt > to_copy) std::memset(dst + to_copy, 0, virt - to_copy);
     }
+
+    // 3) base/delta
+    img->base = dst_base;
+    ULONG_PTR ref_base = img->src_is_image
+        ? (ULONG_PTR)src_bytes          // base real da imagem-fonte (já relocada)
+        : (ULONG_PTR)img->nt->OptionalHeader.ImageBase;
+    img->delta = (ULONG_PTR)img->base - ref_base;
+
     return STATUS_SUCCESS;
 }
 
