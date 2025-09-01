@@ -70,6 +70,8 @@
         "xloctime": "cpp",
         "xmemory": "cpp",
         "xtr1common": "cpp",
-        "version": "cpp"
+        "version": "cpp",
+        "cstdarg": "cpp",
+        "span": "cpp"
     }
 }

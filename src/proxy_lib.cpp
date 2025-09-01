@@ -6,15 +6,22 @@
 #include "proxy_lib.hpp"
 #include "proxy_log.hpp"
 
-extern "C" BYTE g_reflect_blob[];
-
-void DummyExport() {}
-
 // --------- estado global do payload refletido ----------
 static RL_IMAGE     g_img;
 static RL_TLS_STATE g_tls;
 static INIT_ONCE    g_once = INIT_ONCE_STATIC_INIT;
-static volatile LONG g_ready = 0;
+static volatile void(*g_callback)(const RL_IMAGE&) = nullptr;
+LONG volatile g_reflect_ready = 0;
+
+static void MaybeInvokeLoadCallback() {
+    if (g_reflect_ready && g_callback) {
+        __try {
+            g_callback(g_img);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            LOGE("Exception occurred in proxy callback");
+        }
+    }
+}
 
 static BOOL CALLBACK InitOnceCb(PINIT_ONCE, PVOID, PVOID*){
     LOGI("InitializeReflectiveLoader()");
@@ -55,7 +62,7 @@ static BOOL CALLBACK InitOnceCb(PINIT_ONCE, PVOID, PVOID*){
     st = RlCallDllMain(&g_img, DLL_PROCESS_ATTACH);
     if (!NT_SUCCESS(st)) { LOGE("Payload DllMain attach failed 0x%08X", st); return FALSE; }
 
-    InterlockedExchange(&g_ready, 1);
+    InterlockedExchange(&g_reflect_ready, 1);
     LOGI("InitializeReflectiveLoader() OK");
     return TRUE;
 }
@@ -68,6 +75,7 @@ static void EnsureInitialized(){
     static bool once = [](){ InitOnceExecuteOnce(&g_once, InitOnceCb, nullptr, nullptr); return true; }();
     (void)once;
 #endif
+    MaybeInvokeLoadCallback();
 }
 
 #ifdef PROXY_LOG_TO_CONSOLE
@@ -77,12 +85,14 @@ static void InitConsole(){
     freopen_s(&fp, "CONOUT$", "w", stdout);
     freopen_s(&fp, "CONOUT$", "w", stderr);
     freopen_s(&fp, "CONIN$",  "r", stdin);
+    LOGI("Console initialized");
 }
 #endif
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     switch (reason) {
     case DLL_PROCESS_ATTACH:
+        proxy_log_init();
 #ifdef PROXY_LOG_TO_CONSOLE
         InitConsole();
 #endif
@@ -93,23 +103,33 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
         break;
 
     case DLL_THREAD_ATTACH:
-        if (g_ready) { (void)RlTlsInvokeCallbacks(&g_img, DLL_THREAD_ATTACH); LOGT("THREAD_ATTACH"); }
+        if (g_reflect_ready) { (void)RlTlsInvokeCallbacks(&g_img, DLL_THREAD_ATTACH); LOGT("THREAD_ATTACH"); }
         break;
 
     case DLL_THREAD_DETACH:
-        if (g_ready) { (void)RlTlsInvokeCallbacks(&g_img, DLL_THREAD_DETACH); LOGT("THREAD_DETACH"); }
+        if (g_reflect_ready) { (void)RlTlsInvokeCallbacks(&g_img, DLL_THREAD_DETACH); LOGT("THREAD_DETACH"); }
         break;
 
     case DLL_PROCESS_DETACH:
         LOGI("PROCESS_DETACH");
-        if (g_ready) {
+        if (g_reflect_ready) {
             (void)RlCallDllMain(&g_img, DLL_PROCESS_DETACH);
             (void)RlUnregisterUnwindInfo(&g_img);
             (void)RlTlsProcessDetach(&g_img, &g_tls);
             RlFreeLoadedImage(&g_img);
-            InterlockedExchange(&g_ready, 0);
+            InterlockedExchange(&g_reflect_ready, 0);
         }
         break;
     }
     return TRUE;
+}
+
+void RegisterProxyCallback(void(*callback)(const RL_IMAGE&)) {
+    InterlockedExchangePointer(reinterpret_cast<PVOID*>(&g_callback), reinterpret_cast<PVOID>(callback));
+    MaybeInvokeLoadCallback();
+}
+
+extern "C" void __rl_init_once() {
+    // Initialize the reflective loader
+    EnsureInitialized();
 }

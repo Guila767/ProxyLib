@@ -2,7 +2,13 @@ cmake_minimum_required(VERSION 3.20)
 project(DllProxy LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+add_subdirectory(thirdparty)
 
 # --- Configs ---
 set(PROXY_SOURCE_DLL "version.dll" CACHE STRING "Source DLL to proxy")
@@ -10,7 +16,6 @@ option(PROXY_ENABLE_CONSOLE "Attach console for logs" OFF)
 option(PROXY_ENABLE_LOG "Enable logging" OFF)
 option(PROXY_INIT_LAZY "Don't initialize payload at PROCESS_ATTACH (else: first call)" OFF)
 option(PROXY_LINK_MAP "Emits link map file" OFF)
-option(EXPORT_DUMMY "Export dummy symbol" OFF)
 option(BUILD_LOADER "Build debugger loader executable" OFF)
 
 # --- Setup ---
@@ -18,16 +23,11 @@ set(PROXY_DLL_NAME ${PROXY_SOURCE_DLL})
 # remove file extension
 string(REPLACE ".dll" "" PROXY_DLL_NAME ${PROXY_DLL_NAME})
 
-if (${BUILD_LOADER})
-  set (EXPORT_DUMMY TRUE)
-endif()
-
 if (MSVC OR CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
   set(MSVC_LIKE TRUE)
 else()
   set(MSVC_LIKE FALSE)
 endif()
-set(ASM_DIALECT $<IF:$<BOOL:${MSVC_LIKE}>,masm,nasm>)
 
 if (MSVC_LIKE)
   enable_language(ASM_MASM)
@@ -66,6 +66,7 @@ set(OUT_ASM  ${CMAKE_CURRENT_BINARY_DIR}/proxy_thunks.asm)
 set(OUT_JSON ${CMAKE_CURRENT_BINARY_DIR}/proxy_map.json)
 
 # Generate .def + .asm (stubs)
+set(ASM_DIALECT $<IF:$<BOOL:${MSVC_LIKE}>,masm,nasm>)
 add_custom_command(
   OUTPUT ${OUT_DEF} ${OUT_ASM} ${OUT_JSON}
   COMMAND ${CMAKE_COMMAND} -E env PYTHONUNBUFFERED=1
@@ -76,7 +77,7 @@ add_custom_command(
             --libname ${PROXY_DLL_NAME}
             --out-asm ${OUT_ASM}
             --out-json ${OUT_JSON}
-            --asm-dialect ${ASM_DIALECT}
+            "--asm-dialect" "${ASM_DIALECT}"
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_def.py
   COMMENT "Creating (.def) and thunks (.asm) from ${PROXY_SOURCE_DLL}..."
   VERBATIM
@@ -108,12 +109,16 @@ target_compile_definitions(proxy_library
     REFLECT_SIZE=${REFLECT_SIZE_HEX}
     $<$<BOOL:${PROXY_ENABLE_LOG}>:PROXY_LOG_ENABLE=1>
     $<$<BOOL:${PROXY_ENABLE_CONSOLE}>:PROXY_LOG_TO_CONSOLE=1>
-    $<$<BOOL:${PROXY_INIT_EAGER}>:PROXY_INIT_EAGER=1>
-    $<IF:$<BOOL:${EXPORT_DUMMY}>,__EXPORT_DUMMY,>
+    $<$<BOOL:${PROXY_INIT_LAZY}>:PROXY_INIT_LAZY=1>
+    PROXYLIB_EXPORTS
   PUBLIC
     PROXY_DLL_TARGET="${PROXY_SOURCE_DLL}"
 )
-target_link_libraries(proxy_library PRIVATE rl)
+target_link_libraries(proxy_library 
+  PRIVATE 
+    rl
+    SimpleIni
+)
 
 target_compile_options(proxy_library PRIVATE
   # C/C++ — MSVC-like
