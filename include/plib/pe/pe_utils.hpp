@@ -8,9 +8,13 @@
 
 namespace plib::pe::utils
 {
+    /// @brief Retrieves the NT headers from a given module base address.
+    /// @tparam T The type of the module base address.
+    /// @param baseRef The base address of the module.
+    /// @return A pointer to the NT headers, or nullptr if *baseRef* points to an invalid image.
     template <class T>
         requires types::HandleLike<T> 
-    inline const IMAGE_NT_HEADERS* GetNtHeaders(const T baseRef)
+    inline const IMAGE_NT_HEADERS* GetNtHeaders(const T baseRef) noexcept
     {
         auto base = reinterpret_cast<const uint8_t*>(baseRef);
         auto dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
@@ -22,6 +26,10 @@ namespace plib::pe::utils
         return nt;
     }
 
+    /// @brief Retrieves the NT headers from an optional module base address.
+    /// @tparam T The type of the module base address.
+    /// @param mod The optional module base address.
+    /// @return A pointer to the NT headers, or nullptr if not found.
     template <types::HandleLike T>
     inline const IMAGE_NT_HEADERS *
     GetNtHeaders(std::optional<T> const &mod) noexcept
@@ -29,6 +37,10 @@ namespace plib::pe::utils
         return mod ? GetNtHeaders(mod.value()) : nullptr;
     }
 
+    /// @brief Retrieves the NT headers from a module base address.
+    /// @tparam T The type of the module base address.
+    /// @param hModule The module base address.
+    /// @return A pointer to the NT headers, or nullptr if not found.
     template <class T>
         requires pe::types::HandleLike<T>
     inline const IMAGE_DATA_DIRECTORY* GetExportDirectoryImage(const T hModule)

@@ -6,6 +6,13 @@
 
 namespace plib::pe::import_utils
 {
+    /// @brief Hooks a function in the Import Address Table (IAT) of a PE module.
+    /// @tparam T The type of the module base address.
+    /// @param pModBase The base address of the module.
+    /// @param lpszImportProcName The name of the imported function to hook.
+    /// @param pfnNewProc The new function to replace the imported function.
+    /// @param ppfnOldProc A pointer to store the old function pointer.
+    /// @return True if the hook was successful, false otherwise.
     template<plib::pe::types::HandleLike T>
     bool PeHookIAT(
         T pModBase,

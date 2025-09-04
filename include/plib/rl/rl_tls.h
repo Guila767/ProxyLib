@@ -1,4 +1,3 @@
-// rl/include/rl/rl_tls.h
 #pragma once
 #include <windows.h>
 #include "rl_loader.h"
