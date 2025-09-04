@@ -134,6 +134,7 @@ namespace plib::pe::export_utils
         requires types::HandleLike<T>
     PLIB_FORCEINLINE std::optional<pe::export_table::FunctionTableEntry> GetModuleExportEntryByName(T base, const std::string_view& name) noexcept
     {
+        using namespace pe::export_table;
         return GetModuleExportEntry(base, ProcAddressNamePredicate<std::string_view> {name});
     }
 
