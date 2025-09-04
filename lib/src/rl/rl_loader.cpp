@@ -155,7 +155,7 @@ NTSTATUS RlInitImageFromKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
 
     auto& src_image = img_out->src_image;
 
-    src_image.base.image            = mod; // será liberado por FreeLibrary
+    src_image.base.image            = mod; // will be freed by FreeLibrary
     src_image.is_image              = true;
     src_image.info.size             = nt->OptionalHeader.SizeOfImage;
     src_image.info.reserved_size    = nt->OptionalHeader.SizeOfImage;
@@ -168,7 +168,7 @@ NTSTATUS RlInitImageFromKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
 NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
     RL_RETURN_IF_NOT(img && img->src_image.nt && target_base, STATUS_INVALID_PARAMETER);
 
-    // Base da origem (única)
+    // Source base (unique)
     const BYTE* const src_bytes = img->src_image.base.raw;
     if (!src_bytes) return STATUS_INVALID_PARAMETER;
 
@@ -192,7 +192,7 @@ NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
         const DWORD raw = sec->SizeOfRawData;
         const DWORD virt = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : raw;
 
-        // bound por imagem (não por blob; o blob já foi validado)
+        // bound by image (not by blob; the blob was already validated)
         RL_ASSERT((SIZE_T)va + (SIZE_T)virt <= size_image);
 
         BYTE*       dst         = dst_base + va;
@@ -201,14 +201,14 @@ NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
 
         if (src_img.is_image)
         {
-            // origem em layout de imagem (VA)
+            // source in image layout (VA)
             src = src_bytes + va; // <<< usa a base correta
             SIZE_T raw_aligned = AlignUp((SIZE_T)raw, (SIZE_T)file_align);
             ncopy_bytes = raw ? std::min<SIZE_T>(virt, raw_aligned) : 0;
         }
         else
         {
-            // origem em layout de arquivo (RAW)
+            // source in file layout (RAW)
             src = (raw && sec->PointerToRawData)
                       ? (src_bytes + sec->PointerToRawData)
                       : nullptr;

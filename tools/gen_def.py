@@ -100,7 +100,7 @@ class CodeWriter:
         self._buf.write(s)
         self._buf.write(self._newline)
 
-    # alias com o nome que você pediu
+    # alias with the name you requested
     def write_line_ident(self, s: str = ""):
         return self.write_line_indent(s)
 
@@ -257,15 +257,15 @@ def emit_asm_thunks_x86(path: Path, dialect: AsmDialect,
 # ---------------------------
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="Gera .def e stubs referenciando um símbolo de blob (sem stage-1).")
+    ap = argparse.ArgumentParser(description="Generate .def and stubs referencing a blob symbol (without stage-1).")
     ap.add_argument("--debug", action="store_true", help="Wait for debugger")
-    ap.add_argument("source_dll", help="DLL de origem (ex: version.dll ou caminho absoluto).")
-    ap.add_argument("out_def", help="Caminho do .def a ser gerado.")
-    ap.add_argument("--out-asm", required=True, help="Caminho do .asm (stubs) a ser gerado.")
-    ap.add_argument("--out-json", default=None, help="(Opcional) Dump JSON do mapa de RVAs.")
-    ap.add_argument("--libname", default=None, help="Nome de biblioteca no .def (padrão: nome base do source_dll).")
-    ap.add_argument("--blob-symbol", default="g_reflect_blob", help="Símbolo do blob na DLL proxy (default: g_reflect_blob).")
-    ap.add_argument("--asm-dialect", default="masm", choices=["masm", "nasm"], help="Dialeto ASM a ser usado (padrão: masm).")
+    ap.add_argument("source_dll", help="Source DLL (e.g.: version.dll or absolute path).")
+    ap.add_argument("out_def", help="Path of .def file to be generated.")
+    ap.add_argument("--out-asm", required=True, help="Path of .asm (stubs) file to be generated.")
+    ap.add_argument("--out-json", default=None, help="(Optional) JSON dump of RVA mapping.")
+    ap.add_argument("--libname", default=None, help="Library name in .def (default: base name of source_dll).")
+    ap.add_argument("--blob-symbol", default="g_reflect_blob", help="Blob symbol in proxy DLL (default: g_reflect_blob).")
+    ap.add_argument("--asm-dialect", default="masm", choices=["masm", "nasm"], help="ASM dialect to be used (default: masm).")
     args = ap.parse_args(argv)
 
     if args.debug:
@@ -287,7 +287,7 @@ def main(argv: list[str]) -> int:
     if not source_dll.is_absolute() and source_dll.exists() is False:
         source_dll = get_known_dll(args.source_dll)
     if not source_dll or not source_dll.exists():
-        raise FileNotFoundError(f"Não foi possível encontrar a DLL de origem: {args.source_dll}")
+        raise FileNotFoundError(f"Could not find the source DLL: {args.source_dll}")
     src_pe = pefile.PE(source_dll)
     machine = get_machine(src_pe)
     exports = read_exports(src_pe)
@@ -315,13 +315,13 @@ def main(argv: list[str]) -> int:
             base = f"thunk_{e.ordinal}"
         internal_sym_for[key] = sanitize_internal(base)
 
-    # Nome da LIB no .def
+    # LIB name in .def
     if args.libname:
         libname = args.libname
     else:
         libname = Path(args.source_dll).stem
 
-    # Emitir arquivos
+    # Emit files
     out_def = Path(args.out_def)
     out_asm = Path(args.out_asm)
 
@@ -332,7 +332,7 @@ def main(argv: list[str]) -> int:
     elif machine == "x86":
         emit_asm_thunks_x86(out_asm, args.asm_dialect, args.blob_symbol, new_rvas, internal_sym_for)
     else:
-        raise SystemExit(f"Arquitetura {machine} ainda não suportada.")
+        raise SystemExit(f"Architecture {machine} not yet supported.")
 
     if args.out_json:
         j = {

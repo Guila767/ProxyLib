@@ -10,16 +10,16 @@ NTSTATUS RlTlsDiscover(RL_IMAGE *img)
 
     RL_TLS_STATE* const out = &img->tls;
 
-    // 1) Localizar diretório TLS
+    // 1) Locate TLS directory
     auto &dd = img->nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
     if (!dd.VirtualAddress || !dd.Size)
     {
         out->has_tls = FALSE;
-        return STATUS_SUCCESS; // nada a fazer
+        return STATUS_SUCCESS; // nothing to do
     }
     out->has_tls = TRUE;
 
-    // 2) Ler IMAGE_TLS_DIRECTORY (endereços já estão relocados, pois você já aplicou relocs)
+    // 2) Read IMAGE_TLS_DIRECTORY (addresses are already relocated, since you already applied relocs)
 #ifdef _WIN64
     auto tls = reinterpret_cast<PIMAGE_TLS_DIRECTORY64>(img->base + dd.VirtualAddress);
 #else
@@ -32,14 +32,14 @@ NTSTATUS RlTlsDiscover(RL_IMAGE *img)
     out->p_index_va = reinterpret_cast<PVOID *>(tls->AddressOfIndex);
     out->callbacks_va = reinterpret_cast<PVOID *>(tls->AddressOfCallBacks);
 
-    // 3) Tamanho do template (+ zero fill) e alinhamento (use algo seguro, p.ex. 16 em x64)s
+    // 3) Template size (+ zero fill) and alignment (use something safe, e.g. 16 on x64)s
     SIZE_T tpl = 0;
     if (out->raw_end_va >= out->raw_start_va)
     {
         tpl = (SIZE_T)((BYTE *)out->raw_end_va - (BYTE *)out->raw_start_va);
     }
     out->template_size = tpl + out->zero_fill;
-    out->align = sizeof(void *) >= 8 ? 16 : 8; // ajuste se quiser ler de Characteristics/section
+    out->align = sizeof(void *) >= 8 ? 16 : 8; // adjust if you want to read from Characteristics/section
 
     return STATUS_SUCCESS;
 }
@@ -52,13 +52,13 @@ NTSTATUS RlTlsProcessAttach(RL_IMAGE *img)
 
     RL_TLS_STATE* const st = &img->tls;
 
-    // 1) Alocar índice TLS do Windows
+    // 1) Allocate Windows TLS index
     DWORD idx = TlsAlloc();
     if (idx == TLS_OUT_OF_INDEXES)
         return STATUS_INSUFFICIENT_RESOURCES;
     st->tls_index = idx;
 
-    // 2) Escrever índice em AddressOfIndex (é um DWORD mesmo em x64)
+    // 2) Write index to AddressOfIndex (it's a DWORD even on x64)
     DWORD oldProt = 0;
     if (st->p_index_va)
     {
@@ -67,11 +67,11 @@ NTSTATUS RlTlsProcessAttach(RL_IMAGE *img)
         VirtualProtect(st->p_index_va, sizeof(DWORD), oldProt, &oldProt);
     }
 
-    // 3) Criar bloco TLS para o THREAD ATUAL e setar no slot
+    // 3) Create TLS block for CURRENT THREAD and set in slot
     if (st->template_size)
     {
         SIZE_T size = st->template_size;
-        // Alocar com alinhamento desejado (pode ser HeapAlloc simples; alinhe manualmente se precisar)
+        // Allocate with desired alignment (can be simple HeapAlloc; align manually if needed)
         BYTE *block = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + st->align);
         if (!block)
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -81,7 +81,7 @@ NTSTATUS RlTlsProcessAttach(RL_IMAGE *img)
         if (tpl && st->raw_start_va)
         {
             memcpy(block, st->raw_start_va, tpl);
-            // resto já está zerado pelo HEAP_ZERO_MEMORY
+            // rest is already zeroed by HEAP_ZERO_MEMORY
         }
         if (!TlsSetValue(idx, block))
         {
@@ -110,7 +110,7 @@ NTSTATUS RlTlsThreadAttach(RL_IMAGE* img)
 
     const RL_TLS_STATE* const st = &img->tls;
 
-    // 1) Alocar + copiar template para ESTE thread
+    // 1) Allocate + copy template for THIS thread
     BYTE *block = nullptr;
     if (st->template_size)
     {
@@ -158,7 +158,7 @@ NTSTATUS RlTlsThreadDetach(RL_IMAGE *img)
     }
 
     // 2) Liberar bloco TLS do thread (se houver) e limpar o slot
-    void *block = TlsGetValue(st->tls_index); // ok mesmo se falhar; ERROR_INVALID_INDEX não se aplica
+    void *block = TlsGetValue(st->tls_index); // ok even if it fails; ERROR_INVALID_INDEX doesn't apply
     if (block)
         HeapFree(GetProcessHeap(), 0, block);
     TlsSetValue(st->tls_index, nullptr);
@@ -182,10 +182,10 @@ NTSTATUS RlTlsProcessDetach(RL_IMAGE *img)
         }
     }
 
-    // 2) Liberar índice TLS
+    // 2) Free TLS index
     if (st->tls_index != TLS_OUT_OF_INDEXES)
     {
-        // (Qualquer bloco remanescente por thread deveria ter sido limpo em ThreadDetach)
+        // (Any remaining block per thread should have been cleaned in ThreadDetach)
         TlsFree(st->tls_index);
         st->tls_index = TLS_OUT_OF_INDEXES;
     }

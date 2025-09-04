@@ -13,15 +13,15 @@ extern "C" {
 #endif
 
 typedef struct RL_TLS_STATE {
-    BOOL        has_tls;          // existe diretório TLS?
-    DWORD       tls_index;        // índice alocado via TlsAlloc (process-scope)
+    BOOL        has_tls;          // does TLS directory exist?
+    DWORD       tls_index;        // index allocated via TlsAlloc (process-scope)
     SIZE_T      template_size;    // (End - Start) + SizeOfZeroFill
-    SIZE_T      align;            // alinhamento desejado (opcional: >= 8/16)
-    PVOID       raw_start_va;     // VA (relocado) StartAddressOfRawData
+    SIZE_T      align;            // desired alignment (optional: >= 8/16)
+    PVOID       raw_start_va;     // VA (relocated) StartAddressOfRawData
     PVOID       raw_end_va;       // VA EndAddressOfRawData
     SIZE_T      zero_fill;        // SizeOfZeroFill
-    PVOID*      p_index_va;       // VA onde escrever o índice (AddressOfIndex)
-    PVOID*      callbacks_va;     // VA do array NULL-terminated de callbacks
+    PVOID*      p_index_va;       // VA where to write the index (AddressOfIndex)
+    PVOID*      callbacks_va;     // VA of NULL-terminated array of callbacks
 } RL_TLS_STATE;
 
 typedef struct RL_IMG_INFO {

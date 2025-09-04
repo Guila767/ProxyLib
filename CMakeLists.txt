@@ -51,7 +51,7 @@ execute_process(
   OUTPUT_STRIP_TRAILING_WHITESPACE
 )
 if(NOT REFLECT_SIZE_HEX)
-  message(FATAL_ERROR "Falhou calcular REFLECT_SIZE para ${PROXY_SOURCE_DLL}")
+  message(FATAL_ERROR "Failed to calculate REFLECT_SIZE for ${PROXY_SOURCE_DLL}")
 endif()
 message(STATUS "REFLECT_SIZE=${REFLECT_SIZE_HEX}")
 
@@ -156,7 +156,7 @@ target_link_options(proxy_library PRIVATE
   $<$<AND:$<BOOL:${MSVC_LIKE}>,$<CONFIG:Release>>:/LTCG /DEBUG:FULL>
   $<$<AND:$<BOOL:${MSVC_LIKE}>,$<CONFIG:Debug>>:/DEBUG:FULL>
 
-  # GNU-like (símbolos de depuração)
+  # GNU-like (debug symbols)
   $<$<AND:$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:Debug>>:-g>
   $<$<AND:$<NOT:$<BOOL:${MSVC_LIKE}>>,$<CONFIG:RelWithDebInfo>>:-g>
 )
