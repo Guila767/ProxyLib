@@ -25,6 +25,9 @@ extern volatile LONG g_reflect_ready;
 extern "C" {
 #endif // __cplusplus
 
+/// @brief Registers a callback function to be called when a new RL_IMAGE is available.
+/// @param callback The callback function to register. If nullptr, unregisters any existing callback.
+/// @note It is possible to register only one callback per process.
 DLL_EXPORT void RegisterProxyCallback(void(*callback)(const RL_IMAGE&));
 
 #ifdef __cplusplus
@@ -34,6 +37,8 @@ DLL_EXPORT void RegisterProxyCallback(void(*callback)(const RL_IMAGE&));
 #include <atomic>
 #include <memory>
 
+/// @brief Registers a C++ callable (lambda, function object, etc.) as a proxy callback.
+/// @note This is intended for internal use; Don't refer to this namespace directly.
 namespace proxycb_detail 
 {
     struct IHandler {
@@ -73,6 +78,9 @@ namespace proxycb_detail
     }
 }
 
+/// @brief Registers a C++ callable (lambda, function object, etc.) as a proxy callback.
+/// @tparam F The type of the callable to register.
+/// @param f The callable to register.
 template<class F>
 inline void RegisterProxyCallbackCpp(F&& f) {
     using namespace proxycb_detail;
@@ -81,6 +89,8 @@ inline void RegisterProxyCallbackCpp(F&& f) {
     RegisterProxyCallback(&Trampoline);
 }
 
+/// @brief Unregisters the currently registered proxy callback.
+/// @param uninstall_trampoline If true, uninstalls the trampoline function (defaults to true).
 inline void UnregisterProxyCallbackCpp(bool uninstall_trampoline = true) {
     using namespace proxycb_detail;
     g_handler.store(nullptr, std::memory_order_release);
