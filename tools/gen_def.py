@@ -6,7 +6,6 @@ from io import StringIO
 from pathlib import Path
 from typing import NamedTuple, Optional, List, Literal
 
-
 import pefile
 
 # ---------------------------
