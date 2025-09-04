@@ -8,17 +8,17 @@ extern "C" {
 #endif
 
 
-// 0) Descoberta: parse do TLS directory e preenchimento do RL_TLS_STATE
+// 0) Discovery: parse TLS directory and fill RL_TLS_STATE
 NTSTATUS RlTlsDiscover(RL_IMAGE* img);
 
-// 1) Processo: ligar o módulo ao TLS global do Windows
+// 1) Process: link module to Windows global TLS
 NTSTATUS RlTlsProcessAttach(RL_IMAGE* img);
 
-// 2) Thread: preparar/desmontar bloco TLS deste módulo para threads que usarão a DLL
+// 2) Thread: prepare/dismantle TLS block of this module for threads that will use the DLL
 NTSTATUS RlTlsThreadAttach(RL_IMAGE* img);
 NTSTATUS RlTlsThreadDetach(RL_IMAGE* img);
 
-// 3) Processo: detach final (callbacks + liberar índice)
+// 3) Process: final detach (callbacks + free index)
 NTSTATUS RlTlsProcessDetach(RL_IMAGE* img);
 
 NTSTATUS RlTlsInvokeCallbacks(const RL_IMAGE* img,

@@ -15,7 +15,7 @@ static inline const void *to_address(T p)
     }
     else
     {
-        static_assert(std::is_integral_v<T>, "Use ponteiro de funcao ou inteiro pointer-sized.");
+        static_assert(std::is_integral_v<T>, "Use function pointer or pointer-sized integer.");
         return reinterpret_cast<const void *>(static_cast<std::uintptr_t>(p));
     }
 }
@@ -59,11 +59,11 @@ namespace plib::pe::export_utils
         auto va = reinterpret_cast<std::uintptr_t>(addr);
         std::uintptr_t rva = va - base;
     
-        // Sanidade: confirme que o RVA cai dentro do image
+        // Sanity check: confirm that the RVA falls within the image
         const std::uintptr_t sizeOfImage = nt->OptionalHeader.SizeOfImage;
         if (rva >= sizeOfImage)
         {
-            // Pode ser um trampolim fora das seções do image (ex.: hook/jit).
+            // May be a trampoline outside the image sections (e.g.: hook/jit).
             return std::nullopt;
         }
     
@@ -90,11 +90,11 @@ namespace plib::pe::export_utils
         auto va = reinterpret_cast<std::uintptr_t>(addr);
         std::uintptr_t rva = va - base;
 
-        // Sanidade: confirme que o RVA cai dentro do image
+        // Sanity check: confirm that the RVA falls within the image
         const std::uintptr_t sizeOfImage = nt->OptionalHeader.SizeOfImage;
         if (rva >= sizeOfImage)
         {
-            // Pode ser um trampolim fora das seções do image (ex.: hook/jit).
+            // May be a trampoline outside the image sections (e.g.: hook/jit).
             return std::nullopt;
         }
 

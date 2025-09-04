@@ -16,4 +16,4 @@ CMakeLists.txt.user
 *.obj
 *.iobj
 *.idb
-*.aps
+*.aps__pycache__/
