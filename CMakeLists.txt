@@ -163,7 +163,7 @@ target_link_options(proxy_library PRIVATE
 if(PROXY_LINK_MAP)
   if(${MSVC_LIKE})
     target_link_options(proxy_library PRIVATE
-      "/MAP:${CMAKE_CURRENT_BINARY_DIR}/${PROXY_DLL_NAME}.map" "/MAPINFO:SECTIONS"
+      "/MAP:${CMAKE_CURRENT_BINARY_DIR}/${PROXY_DLL_NAME}.map" "/MAPINFO:EXPORTS"
     )
   else()
     target_link_options(proxy_library PRIVATE
