@@ -30,15 +30,15 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install -y ninja
 
-      - name: Configure 'Windows'
+      - name: Configure (Windows)
         if: runner.os == 'Windows'
         run: |
-          cmake -S . -B build -G ninja ^
-            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} ^
-            -DBUILD_TESTING=ON ^
-            -DBUILD_TESTS=ON ^
-            -DPROXY_ENABLE_LOG=ON ^
-            -DPROXY_LINK_MAP=ON ^
+          cmake -S . -B build -G ninja `
+            -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} `
+            -DBUILD_TESTING=ON `
+            -DBUILD_TESTS=ON `
+            -DPROXY_ENABLE_LOG=ON `
+            -DPROXY_LINK_MAP=ON `
             -DBUILD_LOADER=ON
       
       - name: Build
@@ -58,6 +58,3 @@ jobs:
             build/CMakeFiles/CMakeOutput.log
             build/CMakeFiles/CMakeError.log
           if-no-files-found: ignore
-        
-        
-      
