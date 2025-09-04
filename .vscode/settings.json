@@ -72,6 +72,18 @@
         "xtr1common": "cpp",
         "version": "cpp",
         "cstdarg": "cpp",
-        "span": "cpp"
+        "span": "cpp",
+        "string_view": "cpp",
+        "condition_variable": "cpp",
+        "csignal": "cpp",
+        "mutex": "cpp",
+        "ranges": "cpp",
+        "set": "cpp",
+        "stop_token": "cpp",
+        "thread": "cpp",
+        "unordered_set": "cpp",
+        "coroutine": "cpp",
+        "resumable": "cpp",
+        "future": "cpp"
     }
 }

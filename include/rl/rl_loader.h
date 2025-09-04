@@ -1,25 +1,52 @@
 #pragma once
+#ifndef RL_LOADER_H
+#define RL_LOADER_H
+
 #include <windows.h>
 #include <winnt.h>
+#include <sal.h>
+
 #include "rl_status.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+typedef struct RL_TLS_STATE {
+    BOOL        has_tls;          // existe diretório TLS?
+    DWORD       tls_index;        // índice alocado via TlsAlloc (process-scope)
+    SIZE_T      template_size;    // (End - Start) + SizeOfZeroFill
+    SIZE_T      align;            // alinhamento desejado (opcional: >= 8/16)
+    PVOID       raw_start_va;     // VA (relocado) StartAddressOfRawData
+    PVOID       raw_end_va;       // VA EndAddressOfRawData
+    SIZE_T      zero_fill;        // SizeOfZeroFill
+    PVOID*      p_index_va;       // VA onde escrever o índice (AddressOfIndex)
+    PVOID*      callbacks_va;     // VA do array NULL-terminated de callbacks
+} RL_TLS_STATE;
+
+typedef struct RL_IMG_INFO {
+    SIZE_T             size;            // Image size
+    SIZE_T             reserved_size;   // Total reserved size for the image
+    void*              _reserved;
+} RL_IMG_INFO;
+
 typedef struct RL_IMAGE {
-    union {
-        BYTE*            buffer;     // raw file bytes (optional if caller provides already-parsed headers)
-        HMODULE          image;      // if loaded via LoadLibrary, you can provide the HMODULE here
+    struct {
+        RL_IMG_INFO        info;
+        bool               is_image;
+        union {
+            BYTE*            raw;       // raw file bytes (optional if caller provides already-parsed headers)
+            HMODULE          image;      // if loaded via LoadLibrary, you can provide the HMODULE here
+        } base;
+        PIMAGE_DOS_HEADER  dos;
+        PIMAGE_NT_HEADERS  nt;
     } src_image;
-    bool               src_is_image;
-    SIZE_T             src_size;
+    RL_IMG_INFO        info;
     BYTE*              base;           // destination base in memory (e.g., your .reflect)
-    SIZE_T             reserve_size;   // reserved size for the image (headers + sections)
     PIMAGE_DOS_HEADER  dos;
     PIMAGE_NT_HEADERS  nt;
     ULONG_PTR          delta;          // relocation delta = (ULONG_PTR)base - nt->OptionalHeader.ImageBase
-    struct RL_TLS_STATE* tls;
+    RL_TLS_STATE       tls;
 } RL_IMAGE;
 
 typedef struct RL_OPTIONS {
@@ -28,37 +55,86 @@ typedef struct RL_OPTIONS {
     BOOL register_unwind;      // x64: register function table for SEH/unwind
 } RL_OPTIONS;
 
-// ---- Phase 0: load the PE file into memory (optional helper) ----
-NTSTATUS RlLoadImageFromFileA(LPCSTR path, RL_IMAGE* img_out);
+typedef BOOL (WINAPI *RL_DLLMAIN)(HINSTANCE, DWORD, LPVOID);
 
-NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out);
+/// @brief Load a PE image from a file
+/// @param path The path to the PE file
+/// @param img_out The output RL_IMAGE structure
+/// @return NTSTATUS code indicating success or failure
+NTSTATUS RlInitImageFromFileA(LPCSTR path, RL_IMAGE* img_out);
 
-// ---- Phase 1: map/copy headers + sections to a provided base ----
+/// @brief Load a known DLL into the RL_IMAGE structure
+/// @param dllName The name of the DLL to load
+/// @param img_out The output RL_IMAGE structure
+/// @return NTSTATUS code indicating success or failure
+NTSTATUS RlInitImageFromKnownDll(LPCSTR dllName, RL_IMAGE* img_out);
+
+/// @brief Map a loaded image to a specific memory location
+/// @param img The RL_IMAGE structure containing the image to map
+/// @param target_base The base address to map the image to
+/// @param target_size The size of the target memory region
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size);
 
-// ---- Phase 2: relocations (BASERELOC) ----
+/// @brief Apply relocations to the mapped image
+/// @param img The RL_IMAGE structure containing the image to relocate
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlApplyRelocations(RL_IMAGE* img);
 
-// ---- Phase 3: imports (IAT) ----
+/// @brief Build the import table for the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlBuildImportTable(RL_IMAGE* img);
+
+/// @brief Build the delay import table for the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlBuildDelayImportTable(RL_IMAGE* img); // optional
 
-// ---- Phase 4: TLS ----
+/// @brief Initialize TLS and callbacks for the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlInitTlsAndCallbacks(RL_IMAGE* img);
 
-// ---- Phase 5: page protections & (x64) unwind ----
+/// @brief Apply final protections to the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlApplyFinalProtections(RL_IMAGE* img);
+
+/// @brief Register unwind information for the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlRegisterUnwindInfo(RL_IMAGE* img);
+
+/// @brief Unregister unwind information for the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlUnregisterUnwindInfo(RL_IMAGE* img);
 
-// ---- Phase 6: entrypoint ----
-typedef BOOL (WINAPI *RL_DLLMAIN)(HINSTANCE, DWORD, LPVOID);
+/// @brief Call the DLL main function for the loaded image
+/// @param img The RL_IMAGE structure containing the image
+/// @param reason The reason for the call (e.g., DLL_PROCESS_ATTACH)
+/// @return NTSTATUS code indicating success or failure
 NTSTATUS RlCallDllMain(RL_IMAGE* img, DWORD reason);
 
-// ---- Clean up helpers ----
-void RlFreeLoadedImage(RL_IMAGE* img);   // frees src_bytes (if allocated by RlLoadImageFromFileA)
+/// @brief Frees src_image (allocated by RlLoadImageFromFileA or RlLoadKnownDll)
+/// @param img The RL_IMAGE structure containing the image
+void RlFreeLoadedImage(RL_IMAGE* img);
+
+/// @brief Zero out the contents of a loaded image
+/// @param img The RL_IMAGE structure containing the image
 void RlZero(RL_IMAGE* img);
+
+/// @brief Loads a PE image into the target memory
+/// @param img The RL_IMAGE structure containing the image
+/// @param options Optional loading options
+NTSTATUS RlLoadLibrary(_In_ RL_IMAGE* img, _In_opt_ void* target_base, _In_opt_ const RL_OPTIONS* options);
+
+/// @brief Unloads a previously loaded library
+/// @param img The RL_IMAGE structure containing the image
+NTSTATUS RlUnloadLibrary(__in RL_IMAGE* img);
 
 #ifdef __cplusplus
 } // extern "C"
+#endif
 #endif

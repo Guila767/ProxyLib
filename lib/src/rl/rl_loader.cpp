@@ -1,11 +1,58 @@
+
+#include <proxy_lib.hpp>
 #include <rl/rl_loader.h>
 #include <rl/rl_tls.h>
+
+#include "plib_log.hpp"
 
 #include <memory>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <algorithm>
+
+constexpr BYTE _rl_canary_pattern[16] = {
+    0xBA, 0xBE, 0xBA, 0xBE,
+    0xBA, 0xBE, 0xBA, 0xBE,
+    0xBA, 0xBE, 0xBA, 0xBE,
+    0xBA, 0xBE, 0xBA, 0xBE
+};
+constexpr unsigned long _prime = 0xD4AEFD35;
+constexpr unsigned short _rl_magic = 0x4C52;
+
+typedef struct _RlAllocCanary {
+    unsigned short magic;
+    BYTE    canary[16];
+    BYTE    _padding[6];
+    unsigned long long canary_ck;
+    void*   ptr;
+} RlAllocCanary;
+
+static void RlInitAllocCanary(RlAllocCanary* canary, void* ptr) {
+    if (!canary) return;
+    std::memset(canary, 0, sizeof(*canary));
+    canary->magic = _rl_magic;
+    std::memcpy(canary->canary, _rl_canary_pattern, sizeof(_rl_canary_pattern));
+    canary->canary_ck = (_prime * ((unsigned long long)(uintptr_t)ptr)) ^ ((uintptr_t)ptr & ~(1ULL << (sizeof(uintptr_t) * 4)));
+    canary->ptr = ptr;
+}
+
+static bool RlCheckAllocCanary(const RlAllocCanary* canary, void* ptr) {
+    if (!canary) return false;
+    bool check;
+    
+    check = (canary->magic == _rl_magic);
+    if (!check) return false;
+
+    check = std::memcmp(canary->canary, _rl_canary_pattern, sizeof(_rl_canary_pattern)) == 0;
+    if (!check) return false;
+
+    const auto new_ck = (_prime * ((unsigned long long)(uintptr_t)ptr)) ^ ((uintptr_t)ptr & ~(1ULL << (sizeof(uintptr_t) * 4)));
+    check = (canary->canary_ck == new_ck);
+    if (!check) return false;
+
+    return canary->ptr == ptr;
+}
 
 static inline PIMAGE_NT_HEADERS RlPeNtHeaders(BYTE* base) {
     if (!base) return nullptr;
@@ -25,9 +72,9 @@ static std::string Sys32Path(std::string_view name) {
 static inline SIZE_T AlignUp(SIZE_T v, SIZE_T a) { return (v + (a - 1)) & ~(a - 1); }
 
 #ifdef _DEBUG
-#define RL_ASSERT(expr) do { if (!(expr)) { __debugbreak(); } } while (0)
+#define RL_ASSERT(expr) do { if (!(expr)) { LOGE("Assertion failed: " #expr); __debugbreak(); abort(); } } while (0)
 #else
-#define RL_ASSERT(expr) do { if (!(expr)) { /* handle assertion failure */ } } while (0)
+#define RL_ASSERT(expr) do { if (!(expr)) { abort(); } } while (0)
 #endif
 
 void RlZero(RL_IMAGE* img) {
@@ -36,18 +83,19 @@ void RlZero(RL_IMAGE* img) {
 }
 
 void RlFreeLoadedImage(RL_IMAGE* img) {
-    if (!img) return;
-    if (img->src_is_image) {
-        FreeLibrary(img->src_image.image);
-        img->src_image.image = nullptr;
+    if (!img || !img->src_image.base.raw) return;
+    if (img->src_image.is_image) {
+        FreeLibrary(img->src_image.base.image);
+        img->src_image.base.image = nullptr;
     } else {
-        VirtualFree(img->src_image.buffer, 0, MEM_RELEASE);
-        img->src_image.buffer = nullptr;
+        VirtualFree(img->src_image.base.raw, 0, MEM_RELEASE);
+        img->src_image.base.raw = nullptr;
     }
-    img->src_size = 0;
+    img->src_image.info.size = 0;
+    img->src_image.info.reserved_size = 0;
 }
 
-NTSTATUS RlLoadImageFromFileA(LPCSTR path, RL_IMAGE* img_out) {
+NTSTATUS RlInitImageFromFileA(LPCSTR path, RL_IMAGE* img_out) {
     RL_RETURN_IF_NOT(path && img_out, STATUS_INVALID_PARAMETER);
     RlZero(img_out);
 
@@ -76,18 +124,19 @@ NTSTATUS RlLoadImageFromFileA(LPCSTR path, RL_IMAGE* img_out) {
     auto nt = RlPeNtHeaders(buf);
     if (!nt) { VirtualFree(buf, 0, MEM_RELEASE); return STATUS_INVALID_IMAGE_FORMAT; }
 
-    img_out->src_image.buffer  = buf;
-    img_out->src_is_image       = false;
-    img_out->src_size           = size;
-    img_out->dos                = reinterpret_cast<PIMAGE_DOS_HEADER>(buf);
-    img_out->nt                 = nt;
-    img_out->reserve_size       = nt->OptionalHeader.SizeOfImage;
-    img_out->delta              = 0;
-    img_out->base               = nullptr;
+    auto& src_image = img_out->src_image;
+
+    src_image.is_image              = false;
+    src_image.base.raw              = buf;
+    src_image.dos                   = reinterpret_cast<PIMAGE_DOS_HEADER>(buf);
+    src_image.nt                    = nt;
+    src_image.info.size             = nt->OptionalHeader.SizeOfImage;
+    src_image.info.reserved_size    = size;
+    src_image.info._reserved        = nullptr;
     return STATUS_SUCCESS;
 }
 
-NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
+NTSTATUS RlInitImageFromKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
     RL_RETURN_IF_NOT(dllName && img_out, STATUS_INVALID_PARAMETER);
     RlZero(img_out);
 
@@ -104,31 +153,31 @@ NTSTATUS RlLoadKnownDll(LPCSTR dllName, RL_IMAGE* img_out) {
     auto nt = reinterpret_cast<PIMAGE_NT_HEADERS>(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE) { FreeLibrary(mod); return STATUS_INVALID_IMAGE_FORMAT; }
 
-    img_out->src_image.image = mod;           // será liberado por FreeLibrary
-    img_out->src_is_image     = true;
-    img_out->src_size         = nt->OptionalHeader.SizeOfImage;
-    img_out->dos              = dos;
-    img_out->nt               = nt;
-    img_out->reserve_size     = nt->OptionalHeader.SizeOfImage;
-    img_out->delta            = 0;
-    img_out->base             = nullptr;
+    auto& src_image = img_out->src_image;
+
+    src_image.base.image            = mod; // será liberado por FreeLibrary
+    src_image.is_image              = true;
+    src_image.info.size             = nt->OptionalHeader.SizeOfImage;
+    src_image.info.reserved_size    = nt->OptionalHeader.SizeOfImage;
+    src_image.dos                   = dos;
+    src_image.nt                    = nt;
     return STATUS_SUCCESS;
 }
 
 // ---- Phase 1: map/copy into target_base ----
 NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
-    RL_RETURN_IF_NOT(img && img->nt && target_base, STATUS_INVALID_PARAMETER);
+    RL_RETURN_IF_NOT(img && img->src_image.nt && target_base, STATUS_INVALID_PARAMETER);
 
     // Base da origem (única)
-    const BYTE* src_bytes = img->src_is_image
-        ? reinterpret_cast<const BYTE*>(img->src_image.image)  // SEC_IMAGE
-        : img->src_image.buffer;                                // bytes crus
+    const BYTE* const src_bytes = img->src_image.base.raw;
     if (!src_bytes) return STATUS_INVALID_PARAMETER;
 
+    const auto& src_img = img->src_image;
+
     BYTE* dst_base = reinterpret_cast<BYTE*>(target_base);
-    const SIZE_T size_image = img->nt->OptionalHeader.SizeOfImage;
-    const SIZE_T size_headers = img->nt->OptionalHeader.SizeOfHeaders;
-    const SIZE_T file_align = img->nt->OptionalHeader.FileAlignment;
+    const SIZE_T size_image = src_img.nt->OptionalHeader.SizeOfImage;
+    const SIZE_T size_headers = src_img.nt->OptionalHeader.SizeOfHeaders;
+    const SIZE_T file_align = src_img.nt->OptionalHeader.FileAlignment;
 
     // 0) o blob precisa caber a imagem inteira
     if (target_size < size_image) return STATUS_BUFFER_TOO_SMALL;
@@ -137,8 +186,8 @@ NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
     std::memcpy(dst_base, src_bytes, size_headers);
 
     // 2) seções
-    auto sec = IMAGE_FIRST_SECTION(img->nt);
-    for (WORD i = 0; i < img->nt->FileHeader.NumberOfSections; ++i, ++sec) {
+    auto sec = IMAGE_FIRST_SECTION(src_img.nt);
+    for (WORD i = 0; i < src_img.nt->FileHeader.NumberOfSections; ++i, ++sec) {
         const DWORD va = sec->VirtualAddress;
         const DWORD raw = sec->SizeOfRawData;
         const DWORD virt = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : raw;
@@ -146,32 +195,42 @@ NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size) {
         // bound por imagem (não por blob; o blob já foi validado)
         RL_ASSERT((SIZE_T)va + (SIZE_T)virt <= size_image);
 
-        BYTE* dst = dst_base + va;
-        const BYTE* src = nullptr;
-        SIZE_T      to_copy = 0;
+        BYTE*       dst         = dst_base + va;
+        const BYTE* src         = nullptr;
+        SIZE_T      ncopy_bytes = 0;
 
-        if (img->src_is_image) {
+        if (src_img.is_image)
+        {
             // origem em layout de imagem (VA)
-            src = src_bytes + va;  // <<< usa a base correta
+            src = src_bytes + va; // <<< usa a base correta
             SIZE_T raw_aligned = AlignUp((SIZE_T)raw, (SIZE_T)file_align);
-            to_copy = raw ? std::min<SIZE_T>(virt, raw_aligned) : 0;
+            ncopy_bytes = raw ? std::min<SIZE_T>(virt, raw_aligned) : 0;
         }
-        else {
+        else
+        {
             // origem em layout de arquivo (RAW)
-            src = (raw && sec->PointerToRawData) ? (src_bytes + sec->PointerToRawData) : nullptr;
-            to_copy = (src ? std::min<SIZE_T>(raw, virt) : 0);
+            src = (raw && sec->PointerToRawData)
+                      ? (src_bytes + sec->PointerToRawData)
+                      : nullptr;
+            ncopy_bytes = (src ? std::min<SIZE_T>(raw, virt) : 0);
         }
 
-        if (to_copy) std::memcpy(dst, src, to_copy);
-        if (virt > to_copy) std::memset(dst + to_copy, 0, virt - to_copy);
+        if (ncopy_bytes) std::memcpy(dst, src, ncopy_bytes);
+        if (virt > ncopy_bytes) std::memset(dst + ncopy_bytes, 0, virt - ncopy_bytes);
     }
 
     // 3) base/delta
     img->base = dst_base;
-    ULONG_PTR ref_base = img->src_is_image
+    ULONG_PTR ref_base = src_img.is_image
         ? (ULONG_PTR)src_bytes          // base real da imagem-fonte (já relocada)
         : (ULONG_PTR)img->nt->OptionalHeader.ImageBase;
     img->delta = (ULONG_PTR)img->base - ref_base;
+    img->dos = reinterpret_cast<PIMAGE_DOS_HEADER>(img->base);
+    img->nt = RlPeNtHeaders(img->base);
+    img->info.size = size_image;
+    img->info.reserved_size = target_size;
+
+    if (!img->nt) return STATUS_INVALID_IMAGE_FORMAT;
 
     return STATUS_SUCCESS;
 }
@@ -260,8 +319,8 @@ NTSTATUS RlBuildImportTable(RL_IMAGE* img) {
     for (; desc->Name; ++desc) {
         LPCSTR dllName = reinterpret_cast<LPCSTR>(img->base + desc->Name);
         HMODULE h = LoadLibraryExA(dllName, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!h) h = LoadLibraryA(dllName);
-        if (!h) return STATUS_NOT_FOUND;
+        if (!h && !(h = LoadLibraryA(dllName))) 
+            return STATUS_NOT_FOUND;
 
         auto orig  = (desc->OriginalFirstThunk)
             ? reinterpret_cast<PIMAGE_THUNK_DATA>(img->base + desc->OriginalFirstThunk)
@@ -290,14 +349,13 @@ NTSTATUS RlBuildDelayImportTable(RL_IMAGE* img) {
 // ---- Phase 4: TLS ----
 NTSTATUS RlInitTlsAndCallbacks(RL_IMAGE* img) {
     RL_RETURN_IF_NOT(img && img->base && img->nt, STATUS_INVALID_PARAMETER);
-    if (!img->tls) img->tls = new RL_TLS_STATE;
 
     // 1) Inicializar estado TLS
-    NTSTATUS status = RlTlsDiscover(img, img->tls);
+    NTSTATUS status = RlTlsDiscover(img);
     if (!NT_SUCCESS(status)) return status;
 
     // 2) Chamar callbacks TLS com o motivo fornecido
-    return RlTlsProcessAttach(img, img->tls);
+    return RlTlsProcessAttach(img);
 }
 
 // ---- Phase 5: protections & unwind ----
@@ -336,10 +394,98 @@ NTSTATUS RlUnregisterUnwindInfo(RL_IMAGE* /*img*/) {
 }
 
 // ---- Phase 6: entrypoint ----
-NTSTATUS RlCallDllMain(RL_IMAGE* img, DWORD reason) {
+NTSTATUS RlCallDllMain(RL_IMAGE *img, DWORD reason)
+{
     RL_RETURN_IF_NOT(img && img->base && img->nt, STATUS_INVALID_PARAMETER);
-    if (!img->nt->OptionalHeader.AddressOfEntryPoint) return STATUS_SUCCESS;
+    if (!img->nt->OptionalHeader.AddressOfEntryPoint)
+        return STATUS_SUCCESS;
     auto dllMain = reinterpret_cast<RL_DLLMAIN>(img->base + img->nt->OptionalHeader.AddressOfEntryPoint);
-    if (!dllMain((HINSTANCE)img->base, reason, nullptr)) return STATUS_DLL_INIT_FAILED;
+    if (!dllMain((HINSTANCE)img->base, reason, nullptr))
+        return STATUS_DLL_INIT_FAILED;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS RlLoadLibrary(_In_ RL_IMAGE *img, _In_opt_ void *target_base, _In_opt_ const RL_OPTIONS *options)
+{
+    RL_RETURN_IF_NOT(img && img->nt, STATUS_INVALID_PARAMETER);
+    if (!RlPeNtHeaders(img->base))
+        return STATUS_INVALID_IMAGE_FORMAT;
+    
+    NTSTATUS status;
+
+    if (!target_base)
+    {
+        const auto alloc_size = img->src_image.info.size + sizeof(RlAllocCanary);
+        target_base = VirtualAlloc(nullptr, alloc_size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!target_base)
+            return STATUS_NO_MEMORY;
+        void* end_of_image = (BYTE*)target_base + img->src_image.info.size;
+        RlAllocCanary *canary_ptr = (RlAllocCanary*)end_of_image;
+        RlInitAllocCanary(canary_ptr, target_base);
+        if (!RlCheckAllocCanary(canary_ptr, target_base))
+        {
+            VirtualFree(target_base, 0, MEM_RELEASE);
+            return STATUS_NO_MEMORY;
+        }
+        status = RlMapImageAt(img, target_base, alloc_size);
+        img->info._reserved = end_of_image;
+    }
+    else
+    {
+        status = RlMapImageAt(img, target_base, img->info.size);
+    }
+
+    if (!NT_SUCCESS(status)) { LOGE("RlMapImageAt failed 0x%08X", status); return FALSE; }
+
+    status = RlApplyRelocations(img);
+    if (!NT_SUCCESS(status)) { LOGE("Relocs failed 0x%08X", status); return FALSE; }
+
+    status = RlBuildImportTable(img);
+    if (!NT_SUCCESS(status)) { LOGE("IAT failed 0x%08X", status); return FALSE; }
+
+    status = RlBuildDelayImportTable(img);
+    if (!NT_SUCCESS(status)) { LOGE("Delay-IAT failed 0x%08X", status); return FALSE; }
+
+    status = RlInitTlsAndCallbacks(img);
+    if (!NT_SUCCESS(status)) { LOGE("TLS init failed 0x%08X", status); return FALSE; }
+
+    status = RlApplyFinalProtections(img);
+    if (!NT_SUCCESS(status)) { LOGE("Prot failed 0x%08X", status); return FALSE; }
+
+    status = RlRegisterUnwindInfo(img);
+    if (!NT_SUCCESS(status)) { LOGE("Unwind reg failed 0x%08X", status); return FALSE; }
+
+    status = RlCallDllMain(img, DLL_PROCESS_ATTACH);
+    if (!NT_SUCCESS(status)) { LOGE("Payload DllMain attach failed 0x%08X", status); return FALSE; }
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS RlUnloadLibrary(__in RL_IMAGE *img)
+{
+    RL_RETURN_IF_NOT(img && img->nt, STATUS_INVALID_PARAMETER);
+    if (!RlPeNtHeaders(img->base))
+        return STATUS_INVALID_IMAGE_FORMAT;
+
+    // TODO: clean tls
+    // TODO: Unregister unwind info
+    const void* ptr = img->info._reserved;
+    const RlAllocCanary *const canary = (RlAllocCanary *)(ptr);
+    if (ptr && 
+        *(unsigned short *)ptr == _rl_magic &&
+        RlCheckAllocCanary(canary, img->base))
+    {
+        if (!VirtualFree((void *)img->base, 0, MEM_RELEASE))
+        {
+            LOGE("VirtualFree failed 0x%08X", GetLastError());
+        }
+    }
+    img->base = nullptr;
+    img->nt = nullptr;
+    img->dos = nullptr;
+    img->delta = 0;
+    ZeroMemory(&img->info, sizeof(RL_IMG_INFO));
+    ZeroMemory(&img->tls, sizeof(RL_TLS_STATE));
+
     return STATUS_SUCCESS;
 }

@@ -4,6 +4,7 @@ project(DllProxy LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -17,6 +18,7 @@ option(PROXY_ENABLE_LOG "Enable logging" OFF)
 option(PROXY_INIT_LAZY "Don't initialize payload at PROCESS_ATTACH (else: first call)" OFF)
 option(PROXY_LINK_MAP "Emits link map file" OFF)
 option(BUILD_LOADER "Build debugger loader executable" OFF)
+option(BUILD_TESTS "Build tests (requires doctest)" OFF)
 
 # --- Setup ---
 set(PROXY_DLL_NAME ${PROXY_SOURCE_DLL})
@@ -52,14 +54,6 @@ if(NOT REFLECT_SIZE_HEX)
   message(FATAL_ERROR "Falhou calcular REFLECT_SIZE para ${PROXY_SOURCE_DLL}")
 endif()
 message(STATUS "REFLECT_SIZE=${REFLECT_SIZE_HEX}")
-
-# --- loader lib ---
-add_library(rl STATIC
-  src/rl_loader.cpp
-  src/rl_tls.cpp
-)
-target_include_directories(rl PUBLIC include)
-target_compile_definitions(rl PRIVATE WIN32_LEAN_AND_MEAN)
 
 set(OUT_DEF  ${CMAKE_CURRENT_BINARY_DIR}/proxy_exports.def)
 set(OUT_ASM  ${CMAKE_CURRENT_BINARY_DIR}/proxy_thunks.asm)
@@ -99,11 +93,16 @@ endif()
 
 # --- Proxy Library ---
 add_library(proxy_library SHARED
-  src/proxy_lib.cpp
-  src/reflect_section.c
-  src/resources/resource.rc
+  lib/src/proxy_lib.cpp
+  lib/src/reflect_section.c
+  lib/src/resources/resource.rc
+
+  lib/src/rl/rl_loader.cpp
+  lib/src/rl/rl_tls.cpp
+
   ${OUT_ASM}
 )
+target_compile_features(proxy_library PUBLIC cxx_std_20)
 target_compile_definitions(proxy_library 
   PRIVATE 
     REFLECT_SIZE=${REFLECT_SIZE_HEX}
@@ -111,13 +110,19 @@ target_compile_definitions(proxy_library
     $<$<BOOL:${PROXY_ENABLE_CONSOLE}>:PROXY_LOG_TO_CONSOLE=1>
     $<$<BOOL:${PROXY_INIT_LAZY}>:PROXY_INIT_LAZY=1>
     PROXYLIB_EXPORTS
+    WIN32_LEAN_AND_MEAN
   PUBLIC
     PROXY_DLL_TARGET="${PROXY_SOURCE_DLL}"
 )
 target_link_libraries(proxy_library 
-  PRIVATE 
-    rl
+  PRIVATE
     SimpleIni
+)
+target_include_directories(proxy_library 
+  PUBLIC 
+    include
+  PRIVATE
+    lib/include
 )
 
 target_compile_options(proxy_library PRIVATE
@@ -181,8 +186,10 @@ target_include_directories(proxy_library PRIVATE ${CMAKE_SOURCE_DIR}/tools)
 set_target_properties(proxy_library PROPERTIES OUTPUT_NAME ${PROXY_DLL_NAME})
 
 if (BUILD_LOADER)
-  add_executable(loader src/loader.cpp)
-  target_compile_definitions(loader PRIVATE __EXPORT_DUMMY)
-  target_link_libraries(loader PRIVATE proxy_library)
-  target_include_directories(loader PRIVATE include)
+  add_subdirectory(lib/loader)
+endif()
+
+if (BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()

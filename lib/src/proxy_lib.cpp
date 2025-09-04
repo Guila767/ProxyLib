@@ -1,19 +1,19 @@
 #include <Windows.h>
 
+#include <proxy_lib.hpp>
 #include <rl/rl_loader.h>
 #include <rl/rl_tls.h>
 
-#include "proxy_lib.hpp"
-#include "proxy_log.hpp"
+#include "plib_log.hpp"
 
 // --------- estado global do payload refletido ----------
 static RL_IMAGE     g_img;
-static RL_TLS_STATE g_tls;
 static INIT_ONCE    g_once = INIT_ONCE_STATIC_INIT;
 static volatile void(*g_callback)(const RL_IMAGE&) = nullptr;
 LONG volatile g_reflect_ready = 0;
 
-static void MaybeInvokeLoadCallback() {
+static void MaybeInvokeLoadCallback() 
+{
     if (g_reflect_ready && g_callback) {
         __try {
             g_callback(g_img);
@@ -23,11 +23,12 @@ static void MaybeInvokeLoadCallback() {
     }
 }
 
-static BOOL CALLBACK InitOnceCb(PINIT_ONCE, PVOID, PVOID*){
+static BOOL CALLBACK InitOnceCb(PINIT_ONCE, PVOID, PVOID*)
+{
     LOGI("InitializeReflectiveLoader()");
     RlZero(&g_img);
 
-    NTSTATUS st = RlLoadKnownDll(PROXY_DLL_TARGET, &g_img);
+    NTSTATUS st = RlInitImageFromKnownDll(PROXY_DLL_TARGET, &g_img);
     if (!NT_SUCCESS(st)) { LOGE("RlLoadKnownDllW failed 0x%08X", st); return FALSE; }
 
 #if PROXY_LOG_LEVEL >= 5
@@ -47,11 +48,8 @@ static BOOL CALLBACK InitOnceCb(PINIT_ONCE, PVOID, PVOID*){
     st = RlBuildDelayImportTable(&g_img);
     if (!NT_SUCCESS(st)) { LOGE("Delay-IAT failed 0x%08X", st); return FALSE; }
 
-    st = RlTlsDiscover(&g_img, &g_tls);
-    if (!NT_SUCCESS(st)) { LOGE("TLS discover failed 0x%08X", st); return FALSE; }
-
-    st = RlTlsProcessAttach(&g_img, &g_tls);
-    if (!NT_SUCCESS(st)) { LOGE("TLS attach failed 0x%08X", st); return FALSE; }
+    st = RlInitTlsAndCallbacks(&g_img);
+    if (!NT_SUCCESS(st)) { LOGE("TLS init failed 0x%08X", st); return FALSE; }
 
     st = RlApplyFinalProtections(&g_img);
     if (!NT_SUCCESS(st)) { LOGE("Prot failed 0x%08X", st); return FALSE; }
@@ -62,13 +60,16 @@ static BOOL CALLBACK InitOnceCb(PINIT_ONCE, PVOID, PVOID*){
     st = RlCallDllMain(&g_img, DLL_PROCESS_ATTACH);
     if (!NT_SUCCESS(st)) { LOGE("Payload DllMain attach failed 0x%08X", st); return FALSE; }
 
+    RlFreeLoadedImage(&g_img); // free src_image (LoadLibrary or file buffer)
+
     InterlockedExchange(&g_reflect_ready, 1);
     LOGI("InitializeReflectiveLoader() OK");
     return TRUE;
 }
 
 // inicialização eager ou lazy
-static void EnsureInitialized(){
+static void EnsureInitialized()
+{
 #ifdef PROXY_INIT_LAZY
     InitOnceExecuteOnce(&g_once, InitOnceCb, nullptr, nullptr);
 #else
@@ -89,7 +90,8 @@ static void InitConsole(){
 }
 #endif
 
-BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
+{
     switch (reason) {
     case DLL_PROCESS_ATTACH:
         proxy_log_init();
@@ -115,8 +117,7 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
         if (g_reflect_ready) {
             (void)RlCallDllMain(&g_img, DLL_PROCESS_DETACH);
             (void)RlUnregisterUnwindInfo(&g_img);
-            (void)RlTlsProcessDetach(&g_img, &g_tls);
-            RlFreeLoadedImage(&g_img);
+            (void)RlTlsProcessDetach(&g_img);
             InterlockedExchange(&g_reflect_ready, 0);
         }
         break;
@@ -124,12 +125,14 @@ BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
     return TRUE;
 }
 
-void RegisterProxyCallback(void(*callback)(const RL_IMAGE&)) {
+void RegisterProxyCallback(void(*callback)(const RL_IMAGE&))
+{
     InterlockedExchangePointer(reinterpret_cast<PVOID*>(&g_callback), reinterpret_cast<PVOID>(callback));
     MaybeInvokeLoadCallback();
 }
 
-extern "C" void __rl_init_once() {
+extern "C" void __rl_init_once()
+{
     // Initialize the reflective loader
     EnsureInitialized();
 }
