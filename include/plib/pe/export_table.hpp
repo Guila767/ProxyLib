@@ -8,9 +8,9 @@
 
 #include <Windows.h>
 
-#include <plib_export.hpp>
-#include <pe/types.hpp>
-#include <pe/pe_utils.hpp>
+#include <plib/plib_export.hpp>
+#include <plib/pe/types.hpp>
+#include <plib/pe/pe_utils.hpp>
 
 namespace plib::pe::export_table
 {

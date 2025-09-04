@@ -2,7 +2,9 @@
 
 #include <optional>
 
-#include <pe/types.hpp>
+#include <Windows.h>
+
+#include <plib/pe/types.hpp>
 
 namespace plib::pe::utils
 {

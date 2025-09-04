@@ -3,8 +3,8 @@
 #include <type_traits>
 #include <optional>
 
-#include <pe/types.hpp>
-#include <pe/export_table.hpp>
+#include <plib/pe/types.hpp>
+#include <plib/pe/export_table.hpp>
 
 template <class T>
 static inline const void *to_address(T p)

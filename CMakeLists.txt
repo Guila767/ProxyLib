@@ -93,13 +93,21 @@ endif()
 
 # --- Proxy Library ---
 add_library(proxy_library SHARED
+  # Main lib sources
   lib/src/proxy_lib.cpp
   lib/src/reflect_section.c
+  
+  # Resources
   lib/src/resources/resource.rc
 
+  # PE lib
+  lib/src/pe/pe_utils.cpp
+  
+  # Runtime loader
   lib/src/rl/rl_loader.cpp
   lib/src/rl/rl_tls.cpp
 
+  # Generated files (thunks + exports)
   ${OUT_ASM}
 )
 target_compile_features(proxy_library PUBLIC cxx_std_20)

@@ -4,7 +4,7 @@
 #include <chrono>
 #include <future>
 
-#include <proxy_lib.hpp>
+#include <plib/proxy_lib.hpp>
 
 TEST_CASE("Register and invoke proxy callback") 
 {

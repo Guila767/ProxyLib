@@ -1,7 +1,7 @@
 #pragma once
 
-#include <plib_export.hpp>
-#include <rl/rl_loader.h>
+#include <plib/plib_export.hpp>
+#include <plib/rl/rl_loader.h>
 
 #ifndef REFLECT_SIZE
 #define REFLECT_SIZE 0x20000

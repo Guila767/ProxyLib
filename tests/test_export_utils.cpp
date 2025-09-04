@@ -1,9 +1,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include <proxy_lib.hpp>
-#include <pe/export_utils.hpp>
-#include <pe/export_table.hpp>
+#include <plib/proxy_lib.hpp>
+#include <plib/pe/export_utils.hpp>
+#include <plib/pe/export_table.hpp>
 
 #include <algorithm>
 

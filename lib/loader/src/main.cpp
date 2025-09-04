@@ -3,10 +3,10 @@
 #include <iostream>
 #include <algorithm>
 
-#include <proxy_lib.hpp>
-#include <rl/rl_loader.h>
-#include <rl/rl_tls.h>
-#include <pe/export_table.hpp>
+#include <plib/proxy_lib.hpp>
+#include <plib/rl/rl_loader.h>
+#include <plib/rl/rl_tls.h>
+#include <plib/pe/export_table.hpp>
 
 static RL_IMAGE const*     g_img = nullptr;
 

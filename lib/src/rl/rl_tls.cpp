@@ -1,5 +1,5 @@
-#include <rl/rl_loader.h>
-#include <rl/rl_tls.h>
+#include <plib/rl/rl_loader.h>
+#include <plib/rl/rl_tls.h>
 
 static volatile LONG g_tlsReentry = 0;
 

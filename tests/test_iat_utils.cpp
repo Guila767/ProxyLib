@@ -1,8 +1,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
-#include <proxy_lib.hpp>
-#include <pe/import_utils.hpp>
+#include <plib/proxy_lib.hpp>
+#include <plib/pe/import_utils.hpp>
 
 static PVOID g_pOldFunc = nullptr;
 

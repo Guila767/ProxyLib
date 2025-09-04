@@ -1,8 +1,8 @@
 #include <Windows.h>
 
-#include <proxy_lib.hpp>
-#include <rl/rl_loader.h>
-#include <rl/rl_tls.h>
+#include <plib/proxy_lib.hpp>
+#include <plib/rl/rl_loader.h>
+#include <plib/rl/rl_tls.h>
 
 #include "plib_log.hpp"
 
