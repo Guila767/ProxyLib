@@ -157,7 +157,7 @@ NTSTATUS RlTlsThreadDetach(RL_IMAGE *img)
         }
     }
 
-    // 2) Liberar bloco TLS do thread (se houver) e limpar o slot
+    // 2) Free TLS block from thread and clean slot
     void *block = TlsGetValue(st->tls_index); // ok even if it fails; ERROR_INVALID_INDEX doesn't apply
     if (block)
         HeapFree(GetProcessHeap(), 0, block);
