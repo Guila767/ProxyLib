@@ -3,3 +3,17 @@ build*/
 cmake-build*/
 CMakerLists.txt
 CMakeLists.txt.user
+.vscode/settings.json
+.vscode/tasks.json
+*.vcxproj*
+*.sln
+*.opensdf
+*.sdf
+*.ipch
+*.pdb
+*.ilk
+*.log
+*.obj
+*.iobj
+*.idb
+*.aps
