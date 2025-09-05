@@ -140,8 +140,7 @@ cmake -S . -B build -G Ninja ^
 ```bash
 cmake -S . -B build -G Ninja ^
     -DCMAKE_BUILD_TYPE=Release ^
-    -DPROXY_SOURCE_DLL="your_target.dll" ^
-    -DPROXY_INIT_LAZY=ON
+    -DPROXY_SOURCE_DLL="your_target.dll"
 ```
 
 ## Usage
@@ -278,9 +277,10 @@ cmake -S . -B build -DPROXY_ENABLE_LOG=ON -DPROXY_ENABLE_CONSOLE=ON
 - **Some Protection Mechanisms**: May not work with heavily protected applications
 
 ## TODO
-- **DLL chain-load support**: Allows others DLLs to be mapped into the process address space in the loading fase
+- **DLL chain-load support**: Allows others DLLs to be mapped into the process address space in the loading phase
 - **More API functionalities**: Add some missing functionalities to interact with the proxy DLL
 - **Support for thunk override**: Allows redirecting the thunk with custom implementations (AKA: hook)
+- **Finish support for lazy loading**: Allows the proxy DLL to be lazy loaded into the process
 
 ## Contributing
 
