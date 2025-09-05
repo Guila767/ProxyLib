@@ -1,3 +1,5 @@
+[![C/C++ CI](https://github.com/Guila767/ProxyLib/actions/workflows/c-cpp.yml/badge.svg?branch=main)](https://github.com/Guila767/ProxyLib/actions/workflows/c-cpp.yml)
+
 # ProxyLib
 
 A sophisticated Windows DLL proxy library with reflective loading capabilities for advanced DLL interception and manipulation.
