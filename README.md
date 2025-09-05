@@ -13,12 +13,15 @@ ProxyLib is a Windows-specific library that enables transparent DLL proxying thr
 ### Key Features
 
 - **Reflective DLL Loading**: Load and execute DLLs directly from memory without writing to disk
-- **Transparent Proxying**: Seamlessly proxy calls to existing Windows DLLs (e.g., version.dll, kernel32.dll)
+- **Transparent Proxying**: Seamlessly proxy calls to existing Windows DLLs (e.g., version.dll, kernel32.dll**)
 - **Cross-Architecture Support**: Supports both x86 and x64 architectures
-- **Advanced PE Manipulation**: Handle relocations, import tables, basic TLS callbacks (preview/alpha)
-- **Runtime Code Generation**: Automatically generate assembly thunks for function redirection
+- **Advanced PE Manipulation**: Handle relocations, import tables, basic TLS callbacks (preview/alpha) *
+- **Compile-time Code Generation**: Automatically generate assembly thunks for function redirection
 - **Flexible Configuration**: Extensive build-time and runtime configuration options
 - **Callback System**: Register callbacks to be notified when the proxied DLL is loaded
+
+_* The reflective loader is a WIP_\
+_** More complex DLLs, such as kernel32, were not fully tested_
 
 ## Architecture Support
 
@@ -273,6 +276,11 @@ cmake -S . -B build -DPROXY_ENABLE_LOG=ON -DPROXY_ENABLE_CONSOLE=ON
 - **ARM Architecture**: ARM and ARM64 platforms are not yet supported
 - **Kernel Mode**: User-mode DLLs only (no kernel driver support)
 - **Some Protection Mechanisms**: May not work with heavily protected applications
+
+## TODO
+- **DLL chain-load support**: Allows others DLLs to be mapped into the process address space in the loading fase
+- **More API functionalities**: Add some missing functionalities to interact with the proxy DLL
+- **Support for thunk override**: Allows redirecting the thunk with custom implementations (AKA: hook)
 
 ## Contributing
 
