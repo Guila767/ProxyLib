@@ -9,10 +9,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+include(.cmake/win_sdk_version.cmake)
+include(tools/.cmake/pe_info.cmake)
+
 add_subdirectory(thirdparty)
 
 # --- Configs ---
 set(PROXY_SOURCE_DLL "version.dll" CACHE STRING "Source DLL to proxy")
+option(PROXY_STANDALONE_DLL "Build standalone DLL (Shared or Static build)" TRUE)
 option(PROXY_ENABLE_CONSOLE "Attach console for logs" OFF)
 option(PROXY_ENABLE_LOG "Enable logging" OFF)
 option(PROXY_INIT_LAZY "Don't initialize payload at PROCESS_ATTACH (else: first call)" OFF)
@@ -43,17 +47,19 @@ else()
   set(ARCH_STR "x86")
 endif()
 
-# Calc the REFLECT_SIZE
-execute_process(
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/get_image_size.py
-          ${PROXY_SOURCE_DLL} --arch ${ARCH_STR}
-  OUTPUT_VARIABLE REFLECT_SIZE_HEX
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+# Get the size of the target image
+pe_info_size(REFLECT_SIZE_HEX "${PROXY_SOURCE_DLL}" "${ARCH_STR}")
 if(NOT REFLECT_SIZE_HEX)
   message(FATAL_ERROR "Failed to calculate REFLECT_SIZE for ${PROXY_SOURCE_DLL}")
 endif()
 message(STATUS "REFLECT_SIZE=${REFLECT_SIZE_HEX}")
+
+# Get the number of exports
+pe_info_imgdir_json_get(PROXY_THUNK_COUNT ${PROXY_SOURCE_DLL} ${ARCH_STR} IMAGE_DIRECTORY_ENTRY_EXPORT JSON_PATH "struct;NumberOfFunctions;Value")
+if(NOT PROXY_THUNK_COUNT)
+  message(FATAL_ERROR "Failed to get NumberOfFunctions from ${PROXY_SOURCE_DLL}")
+endif()
+message(STATUS "Number of exported functions: ${PROXY_THUNK_COUNT}")
 
 set(OUT_DEF  ${CMAKE_CURRENT_BINARY_DIR}/proxy_exports.def)
 set(OUT_ASM  ${CMAKE_CURRENT_BINARY_DIR}/proxy_thunks.asm)
@@ -95,7 +101,9 @@ endif()
 add_library(proxy_library SHARED
   # Main lib sources
   lib/src/proxy_lib.cpp
+  lib/src/plib_log.cpp
   lib/src/reflect_section.c
+  lib/src/thunk_interface.c
   
   # Resources
   lib/src/resources/resource.rc
@@ -107,6 +115,10 @@ add_library(proxy_library SHARED
   lib/src/rl/rl_loader.cpp
   lib/src/rl/rl_tls.cpp
 
+  # headers
+  lib/include/wininternals.h
+  lib/include/utils/ldr_utils.hpp
+
   # Generated files (thunks + exports)
   ${OUT_ASM}
 )
@@ -114,6 +126,7 @@ target_compile_features(proxy_library PUBLIC cxx_std_20)
 target_compile_definitions(proxy_library 
   PRIVATE 
     REFLECT_SIZE=${REFLECT_SIZE_HEX}
+    PROXY_THUNK_SIZE=${PROXY_THUNK_COUNT}
     $<$<BOOL:${PROXY_ENABLE_LOG}>:PROXY_LOG_ENABLE=1>
     $<$<BOOL:${PROXY_ENABLE_CONSOLE}>:PROXY_LOG_TO_CONSOLE=1>
     $<$<BOOL:${PROXY_INIT_LAZY}>:PROXY_INIT_LAZY=1>
@@ -125,6 +138,7 @@ target_compile_definitions(proxy_library
 target_link_libraries(proxy_library 
   PRIVATE
     SimpleIni
+    phnt::phnt
 )
 target_include_directories(proxy_library 
   PUBLIC 

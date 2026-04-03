@@ -8,7 +8,7 @@
 
 #include <Windows.h>
 
-#include <plib/plib_export.hpp>
+#include <plib/plib_export.h>
 #include <plib/pe/types.hpp>
 #include <plib/pe/pe_utils.hpp>
 
@@ -139,16 +139,13 @@ namespace plib::pe::export_table
         [[nodiscard]] 
         PLIB_FORCEINLINE const DWORD GetRVA(WORD ordinal) const noexcept;
         [[nodiscard]] 
+        PLIB_FORCEINLINE const void* GetVA(WORD ordinal) const noexcept;
+        [[nodiscard]] 
         PLIB_FORCEINLINE const WORD GetNameOrdinal(DWORD index) const noexcept;
         [[nodiscard]]
         PLIB_FORCEINLINE const char* GetName(DWORD index) const noexcept;
-        [[nodiscard]] 
-        PLIB_FORCEINLINE const void* GetAddressVA(DWORD rva) const noexcept;
-        [[nodiscard]] 
-        PLIB_FORCEINLINE const void* GetAddressVA(const FunctionTableEntry& funcEntry) const noexcept
-        {
-            return GetAddressVA(funcEntry.rva);
-        }
+        [[nodiscard]]
+        PLIB_FORCEINLINE std::optional<const char*> GetOrdinalName(WORD ordinal) const noexcept;
         [[nodiscard]] 
         PLIB_FORCEINLINE const bool IsForwarded(const void* address) const noexcept;
         [[nodiscard]] 
@@ -255,49 +252,88 @@ namespace plib::pe::export_table
 
     PLIB_FORCEINLINE const DWORD ExportDirectory::GetRVA(WORD ordinal) const noexcept
     {
-        if (_ied == nullptr) {
+        if (_ied == nullptr)
+        {
             return 0;
         }
-        if (ordinal >= _ied->Base + _ied->NumberOfFunctions) {
+
+        const DWORD base = GetBase(); // ordinal base
+        if (ordinal < base || ordinal >= base + _ied->NumberOfFunctions)
+        {
             return 0;
         }
-        const DWORD* functionTable = reinterpret_cast<const DWORD*>(_base + _ied->AddressOfFunctions);
-        return functionTable[ordinal];
+
+        const DWORD index = static_cast<DWORD>(ordinal - base);
+        const DWORD *functionTable = reinterpret_cast<const DWORD *>(_base + _ied->AddressOfFunctions);
+        return functionTable[index];
+    }
+
+    PLIB_FORCEINLINE const void* ExportDirectory::GetVA(WORD ordinal) const noexcept
+    {
+        const DWORD rva = GetRVA(ordinal);
+        if (rva == 0)
+        {
+            return nullptr;
+        }
+        return reinterpret_cast<const void *>(_base + rva);
     }
 
     PLIB_FORCEINLINE const WORD ExportDirectory::GetNameOrdinal(DWORD index) const noexcept
     {
-        if (_ied == nullptr || index >= GetNumberOfNames()) {
+        if (_ied == nullptr || index >= GetNumberOfNames())
+        {
             return static_cast<WORD>(-1);
         }
-        const WORD* ordinalTable = reinterpret_cast<const WORD*>(_base + _ied->AddressOfNameOrdinals);
-        return ordinalTable[index];
+        const WORD *ordinalTable = reinterpret_cast<const WORD *>(_base + _ied->AddressOfNameOrdinals);
+        const WORD ordinalIndex = ordinalTable[index];
+        const DWORD base = GetBase();
+        return static_cast<WORD>(ordinalIndex + base);
     }
 
     PLIB_FORCEINLINE const char* ExportDirectory::GetName(DWORD index) const noexcept
     {
-        if (_ied == nullptr || index >= GetNumberOfNames()) {
+        if (_ied == nullptr || index >= GetNumberOfNames())
+        {
             return nullptr;
         }
-        const DWORD* nameTable = reinterpret_cast<const DWORD*>(_base + _ied->AddressOfNames);
-        const char* name = reinterpret_cast<const char*>(_base + nameTable[index]);
+        const DWORD *nameTable = reinterpret_cast<const DWORD *>(_base + _ied->AddressOfNames);
+        const char *name = reinterpret_cast<const char *>(_base + nameTable[index]);
         return name;
     }
 
-    PLIB_FORCEINLINE const void* ExportDirectory::GetAddressVA(DWORD rva) const noexcept
+    PLIB_FORCEINLINE std::optional<const char*> ExportDirectory::GetOrdinalName(WORD ordinal) const noexcept
     {
-        if (rva == 0) {
-            return nullptr;
+        const DWORD base = GetBase();
+        if (_ied == nullptr || ordinal < base || ordinal >= base + _ied->NumberOfFunctions)
+        {
+            return std::nullopt;
         }
-        return reinterpret_cast<const void*>(_base + rva);
+        const DWORD ordinalIndex = static_cast<DWORD>(ordinal - base);
+        const WORD *nameOrdTable = reinterpret_cast<const WORD *>(_base + _ied->AddressOfNameOrdinals);
+        for (DWORD i = 0; i < _ied->NumberOfNames; ++i)
+        {
+            if (nameOrdTable[i] == ordinalIndex)
+            {
+                const auto name = GetName(i);
+                if (name == nullptr) {
+                    return std::nullopt;
+                }
+                return name;
+            }
+        }
+        return std::nullopt;
     }
 
     PLIB_FORCEINLINE const bool ExportDirectory::IsForwarded(const void* address) const noexcept
     {
-        if (_ied == nullptr || address == nullptr) {
+        if (_ied == nullptr || address == nullptr)
+        {
             return false;
         }
-        return (address > _ied && address < (_ied + _ied_size));
+        const auto addr = reinterpret_cast<const BYTE *>(address);
+        const auto ie_ptr = reinterpret_cast<const BYTE *>(_ied);
+        // comparar por bytes — forwarder strings estão dentro do bloco do export directory
+        return (addr >= ie_ptr) && (addr < ie_ptr + _ied_size);
     }
 
     PLIB_FORCEINLINE ExportDirectoryFunctionTableIterator ExportDirectory::begin() const noexcept
@@ -334,17 +370,21 @@ namespace plib::pe::export_table
 
     PLIB_FORCEINLINE FunctionTableEntry ExportDirectoryFunctionTableIterator::operator*() const
     {
-        if (!IsValid() || !HasNext()) {
+        if (!IsValid() || !HasNext())
+        {
             throw std::out_of_range("Iterator is not valid or has no next element.");
         }
 
         const WORD ordinal = exportDir_->GetNameOrdinal(ordinalIndex_);
         const DWORD rva = exportDir_->GetRVA(ordinal);
-        const std::string_view name(exportDir_->GetName(ordinalIndex_));
-        if (rva == 0) {
+
+        const char *name_ptr = exportDir_->GetName(ordinalIndex_);
+        std::string_view name = (name_ptr != nullptr) ? std::string_view(name_ptr) : std::string_view();
+        const void *va = exportDir_->GetVA(ordinal);
+        if (rva == 0 || !va)
+        {
             return {};
         }
-        const void* va = exportDir_->GetAddressVA(rva);
         const bool isForwarded = exportDir_->IsForwarded(va);
         return FunctionTableEntry(reinterpret_cast<intptr_t>(va), ordinal, rva, name, isForwarded);
     }

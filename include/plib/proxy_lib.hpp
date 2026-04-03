@@ -1,34 +1,94 @@
 #pragma once
+#ifndef _PLIB_PROXY_LIB_HPP_
+#define _PLIB_PROXY_LIB_HPP_
 
-#include <plib/plib_export.hpp>
+#include <plib/plib_export.h>
 #include <plib/rl/rl_loader.h>
-
-#ifndef REFLECT_SIZE
-#define REFLECT_SIZE 0x20000
-#endif
-
-#ifdef __cplusplus
-constexpr size_t g_reflect_blob_size = REFLECT_SIZE;
-extern "C" unsigned char g_reflect_blob[];
-extern "C" volatile LONG g_reflect_ready;
-#else
-const size_t g_reflect_blob_size = REFLECT_SIZE;
-extern unsigned char g_reflect_blob[];
-extern volatile LONG g_reflect_ready;
-#endif // __cplusplus
-
-#ifndef PROXY_DLL_TARGET
-#define PROXY_DLL_TARGET "version.dll"
-#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
 
-/// @brief Registers a callback function to be called when a new RL_IMAGE is available.
-/// @param callback The callback function to register. If nullptr, unregisters any existing callback.
-/// @note It is possible to register only one callback per process.
-DLL_EXPORT void RegisterProxyCallback(void(*callback)(const RL_IMAGE&));
+typedef void (*RL_IMAGE_CALLBACK)(
+    _In_     const struct RL_IMAGE* image,
+    _In_opt_ void*                  user_data
+);
+
+/// @brief Registers the callback invoked when a new RL_IMAGE becomes available.
+/// @param callback The function to call. Use nullptr to unregister.
+/// @param user_data Opaque pointer passed to the callback (may be nullptr).
+/// @return The previously registered callback (or nullptr if none).
+_Check_return_ _Ret_maybenull_
+PLIB_EXPORT RL_IMAGE_CALLBACK
+RegisterProxyCallback(
+    _In_opt_ RL_IMAGE_CALLBACK callback,
+    _In_opt_ void*             user_data
+);
+
+/// @brief Unregisters a previously registered proxy callback.
+/// @param callback The function to unregister.
+/// @param user_data Opaque pointer passed to the callback (may be nullptr).
+/// @return TRUE if the callback was unregistered, FALSE otherwise.
+PLIB_EXPORT BOOL
+UnregisterProxyCallback(
+    _In_opt_ RL_IMAGE_CALLBACK            callback,
+    _Outptr_opt_result_maybenull_ void**  user_data
+);
+
+/// @brief Sets a new function to be called when the specified thunk ordinal is invoked.
+/// @param new_func New target (FARPROC). Use nullptr to clear.
+/// @param ordinal  Export ordinal (not index). Valid if Base <= ordinal < Base+N.
+/// @return The previous function set for this ordinal, or nullptr if none/invalid.
+/// @note On failure (e.g., invalid ordinal), GetLastError() is set (ERROR_INVALID_ORDINAL).
+_Check_return_ _Ret_maybenull_
+PLIB_EXPORT FARPROC
+SetProxyThunkOverride(
+    _In_opt_ FARPROC       new_func,
+    _In_     unsigned int  ordinal
+);
+
+/// Gets the current override for a thunk ordinal, or nullptr if none/invalid.
+/// On invalid ordinal, GetLastError() is set (ERROR_INVALID_ORDINAL).
+_Check_return_ _Ret_maybenull_
+PLIB_EXPORT FARPROC
+GetProxyThunkOverride(
+    _In_ unsigned int ordinal
+);
+
+/// Gets the exported name for the specified thunk ordinal (if any).
+/// If pszName == nullptr or cchName == 0, returns the required length (including NUL).
+/// On success, returns number of chars written (including NUL).
+/// On insufficient buffer, returns required length and sets ERROR_INSUFFICIENT_BUFFER.
+/// If the ordinal has no name (export by ordinal only), returns 0 and sets ERROR_PROC_NOT_FOUND.
+/// If the ordinal is invalid, returns 0 and sets ERROR_INVALID_ORDINAL.
+_Check_return_
+PLIB_EXPORT SIZE_T
+GetThunkOrdinalNameA(
+    _In_  unsigned int  ordinal,
+    _Out_writes_to_opt_(cchName, return) char*    pszName,
+    _In_  SIZE_T        cchName
+);
+
+_Check_return_
+PLIB_EXPORT SIZE_T
+GetThunkOrdinalNameW(
+    _In_  unsigned int  ordinal,
+    _Out_writes_to_opt_(cchName, return) wchar_t* pszName,
+    _In_  SIZE_T        cchName
+);
+
+/// Total number of slots in the thunk table (EAT size / NumberOfFunctions).
+_Check_return_ _Ret_range_(0, SIZE_MAX)
+PLIB_EXPORT SIZE_T
+GetThunkTableSize(void);
+
+/// Returns the export ordinal corresponding to a 0-based table index.
+/// On invalid index, returns SIZE_MAX and sets ERROR_INVALID_INDEX.
+_Success_(return != SIZE_MAX) _Check_return_
+PLIB_EXPORT WORD
+GetThunkTableOrdinal(
+    _In_ SIZE_T index
+);
 
 #ifdef __cplusplus
 }
@@ -61,9 +121,9 @@ namespace proxycb_detail
 
     inline std::atomic<std::shared_ptr<IHandler>> g_handler{};
 
-    inline void Trampoline(const RL_IMAGE& img) noexcept {
+    inline void Trampoline(_In_ const RL_IMAGE* img, _In_opt_ void* /*user_data*/) noexcept {
         auto sp = g_handler.load(std::memory_order_acquire);
-        if (sp) sp->call(img);
+        if (sp) sp->call(*img);
     }
 
     template<class F>
@@ -86,7 +146,7 @@ inline void RegisterProxyCallbackCpp(F&& f) {
     using namespace proxycb_detail;
     auto sp = make_handler(std::forward<F>(f));
     g_handler.store(std::move(sp), std::memory_order_release);
-    RegisterProxyCallback(&Trampoline);
+    RegisterProxyCallback(&Trampoline, nullptr);
 }
 
 /// @brief Unregisters the currently registered proxy callback.
@@ -95,7 +155,7 @@ inline void UnregisterProxyCallbackCpp(bool uninstall_trampoline = true) {
     using namespace proxycb_detail;
     g_handler.store(nullptr, std::memory_order_release);
     if (uninstall_trampoline) {
-        RegisterProxyCallback(nullptr);
+        RegisterProxyCallback(nullptr, nullptr);
     }
 };
 
@@ -110,3 +170,5 @@ struct ScopedProxyCallback {
 };
 
 #endif // __cplusplus
+
+#endif // _PLIB_PROXY_LIB_HPP_

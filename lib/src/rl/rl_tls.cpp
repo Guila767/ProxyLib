@@ -1,25 +1,56 @@
 #include <plib/rl/rl_loader.h>
 #include <plib/rl/rl_tls.h>
 
+#include <cstring>
+
 static volatile LONG g_tlsReentry = 0;
+
+static NTSTATUS RlTlsAllocateCurrentThreadBlock(RL_IMAGE* img)
+{
+    RL_RETURN_IF_NOT(img, STATUS_INVALID_PARAMETER);
+    RL_TLS_STATE* const st = &img->tls;
+
+    BYTE *block = nullptr;
+    if (st->template_size)
+    {
+        block = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, st->template_size);
+        if (!block)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        SIZE_T tpl = 0;
+        if (st->raw_end_va >= st->raw_start_va)
+            tpl = (SIZE_T)((BYTE *)st->raw_end_va - (BYTE *)st->raw_start_va);
+
+        if (tpl && st->raw_start_va)
+            std::memcpy(block, st->raw_start_va, tpl);
+    }
+
+    if (!TlsSetValue(st->tls_index, block))
+    {
+        if (block)
+            HeapFree(GetProcessHeap(), 0, block);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    return STATUS_SUCCESS;
+}
 
 NTSTATUS RlTlsDiscover(RL_IMAGE *img)
 {
     RL_RETURN_IF_NOT(img && img->base && img->nt, STATUS_INVALID_PARAMETER);
     ZeroMemory(&img->tls, sizeof(img->tls));
+    img->tls.tls_index = TLS_OUT_OF_INDEXES;
 
     RL_TLS_STATE* const out = &img->tls;
 
-    // 1) Locate TLS directory
     auto &dd = img->nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
     if (!dd.VirtualAddress || !dd.Size)
     {
         out->has_tls = FALSE;
-        return STATUS_SUCCESS; // nothing to do
+        return STATUS_SUCCESS;
     }
     out->has_tls = TRUE;
 
-    // 2) Read IMAGE_TLS_DIRECTORY (addresses are already relocated, since you already applied relocs)
 #ifdef _WIN64
     auto tls = reinterpret_cast<PIMAGE_TLS_DIRECTORY64>(img->base + dd.VirtualAddress);
 #else
@@ -32,14 +63,13 @@ NTSTATUS RlTlsDiscover(RL_IMAGE *img)
     out->p_index_va = reinterpret_cast<PVOID *>(tls->AddressOfIndex);
     out->callbacks_va = reinterpret_cast<PVOID *>(tls->AddressOfCallBacks);
 
-    // 3) Template size (+ zero fill) and alignment (use something safe, e.g. 16 on x64)s
     SIZE_T tpl = 0;
     if (out->raw_end_va >= out->raw_start_va)
     {
         tpl = (SIZE_T)((BYTE *)out->raw_end_va - (BYTE *)out->raw_start_va);
     }
     out->template_size = tpl + out->zero_fill;
-    out->align = sizeof(void *) >= 8 ? 16 : 8; // adjust if you want to read from Characteristics/section
+    out->align = sizeof(void *) >= 8 ? 16 : 8;
 
     return STATUS_SUCCESS;
 }
@@ -52,13 +82,11 @@ NTSTATUS RlTlsProcessAttach(RL_IMAGE *img)
 
     RL_TLS_STATE* const st = &img->tls;
 
-    // 1) Allocate Windows TLS index
     DWORD idx = TlsAlloc();
     if (idx == TLS_OUT_OF_INDEXES)
         return STATUS_INSUFFICIENT_RESOURCES;
     st->tls_index = idx;
 
-    // 2) Write index to AddressOfIndex (it's a DWORD even on x64)
     DWORD oldProt = 0;
     if (st->p_index_va)
     {
@@ -67,35 +95,18 @@ NTSTATUS RlTlsProcessAttach(RL_IMAGE *img)
         VirtualProtect(st->p_index_va, sizeof(DWORD), oldProt, &oldProt);
     }
 
-    // 3) Create TLS block for CURRENT THREAD and set in slot
-    if (st->template_size)
+    NTSTATUS status = RlTlsAllocateCurrentThreadBlock(img);
+    if (!NT_SUCCESS(status))
     {
-        SIZE_T size = st->template_size;
-        // Allocate with desired alignment (can be simple HeapAlloc; align manually if needed)
-        BYTE *block = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + st->align);
-        if (!block)
-            return STATUS_INSUFFICIENT_RESOURCES;
-
-        // Copiar template se existir
-        SIZE_T tpl = (SIZE_T)((BYTE *)st->raw_end_va - (BYTE *)st->raw_start_va);
-        if (tpl && st->raw_start_va)
-        {
-            memcpy(block, st->raw_start_va, tpl);
-            // rest is already zeroed by HEAP_ZERO_MEMORY
-        }
-        if (!TlsSetValue(idx, block))
-        {
-            HeapFree(GetProcessHeap(), 0, block);
-            return STATUS_UNSUCCESSFUL;
-        }
+        TlsFree(idx);
+        st->tls_index = TLS_OUT_OF_INDEXES;
+        return status;
     }
 
-    // 4) Callbacks TLS com DLL_PROCESS_ATTACH
     if (st->callbacks_va)
     {
         for (auto p = reinterpret_cast<PIMAGE_TLS_CALLBACK *>(st->callbacks_va); *p; ++p)
         {
-            // PIMAGE_TLS_CALLBACK = void (*)(PVOID DllHandle, DWORD Reason, PVOID Reserved);
             (*p)((PVOID)img->base, DLL_PROCESS_ATTACH, nullptr);
         }
     }
@@ -108,37 +119,21 @@ NTSTATUS RlTlsThreadAttach(RL_IMAGE* img)
     if (!img->tls.has_tls || img->tls.tls_index == TLS_OUT_OF_INDEXES)
         return STATUS_SUCCESS;
 
+    NTSTATUS status = RlTlsAllocateCurrentThreadBlock(img);
+    if (!NT_SUCCESS(status))
+        return status;
+
     const RL_TLS_STATE* const st = &img->tls;
-
-    // 1) Allocate + copy template for THIS thread
-    BYTE *block = nullptr;
-    if (st->template_size)
-    {
-        block = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, st->template_size + st->align);
-        if (!block)
-            return STATUS_INSUFFICIENT_RESOURCES;
-
-        SIZE_T tpl = (SIZE_T)((BYTE *)st->raw_end_va - (BYTE *)st->raw_start_va);
-        if (tpl && st->raw_start_va)
-            memcpy(block, st->raw_start_va, tpl);
-    }
-    if (!TlsSetValue(st->tls_index, block))
-    {
-        if (block)
-            HeapFree(GetProcessHeap(), 0, block);
-        return STATUS_UNSUCCESSFUL;
-    }
-
-    // 2) Callbacks TLS com DLL_THREAD_ATTACH
     if (st->callbacks_va)
     {
         for (auto p = reinterpret_cast<PIMAGE_TLS_CALLBACK *>(st->callbacks_va); *p; ++p)
         {
-            (*p)(nullptr, DLL_THREAD_ATTACH, nullptr);
+            (*p)((PVOID)img->base, DLL_THREAD_ATTACH, nullptr);
         }
     }
     return STATUS_SUCCESS;
 }
+
 
 NTSTATUS RlTlsThreadDetach(RL_IMAGE *img)
 {
@@ -148,17 +143,15 @@ NTSTATUS RlTlsThreadDetach(RL_IMAGE *img)
 
     const RL_TLS_STATE* const st = &img->tls;
 
-    // 1) Callbacks TLS com DLL_THREAD_DETACH
     if (st->callbacks_va)
     {
         for (auto p = reinterpret_cast<PIMAGE_TLS_CALLBACK *>(st->callbacks_va); *p; ++p)
         {
-            (*p)(nullptr, DLL_THREAD_DETACH, nullptr);
+            (*p)((PVOID)img->base, DLL_THREAD_DETACH, nullptr);
         }
     }
 
-    // 2) Free TLS block from thread and clean slot
-    void *block = TlsGetValue(st->tls_index); // ok even if it fails; ERROR_INVALID_INDEX doesn't apply
+    void *block = TlsGetValue(st->tls_index);
     if (block)
         HeapFree(GetProcessHeap(), 0, block);
     TlsSetValue(st->tls_index, nullptr);
@@ -173,7 +166,6 @@ NTSTATUS RlTlsProcessDetach(RL_IMAGE *img)
 
     RL_TLS_STATE* const st = &img->tls;
 
-    // 1) Callbacks TLS com DLL_PROCESS_DETACH
     if (st->callbacks_va)
     {
         for (auto p = reinterpret_cast<PIMAGE_TLS_CALLBACK *>(st->callbacks_va); *p; ++p)
@@ -182,10 +174,12 @@ NTSTATUS RlTlsProcessDetach(RL_IMAGE *img)
         }
     }
 
-    // 2) Free TLS index
     if (st->tls_index != TLS_OUT_OF_INDEXES)
     {
-        // (Any remaining block per thread should have been cleaned in ThreadDetach)
+        void* block = TlsGetValue(st->tls_index);
+        if (block)
+            HeapFree(GetProcessHeap(), 0, block);
+        TlsSetValue(st->tls_index, nullptr);
         TlsFree(st->tls_index);
         st->tls_index = TLS_OUT_OF_INDEXES;
     }
@@ -196,10 +190,10 @@ NTSTATUS RlTlsInvokeCallbacks(const RL_IMAGE *img,
                               DWORD reason)
 {
     RL_RETURN_IF_NOT(img, STATUS_INVALID_PARAMETER);
-    
+
     const RL_TLS_STATE *st = &img->tls;
-    
-    if (!st->has_tls)
+
+    if (!st->has_tls || !st->callbacks_va)
         return STATUS_SUCCESS;
 
     if (InterlockedCompareExchange(&g_tlsReentry, 1, 0) != 0)

@@ -10,17 +10,17 @@
 
 static RL_IMAGE const*     g_img = nullptr;
 
-static void proxy_load_cb(const RL_IMAGE& img) 
+static void proxy_load_cb(const RL_IMAGE* img, void* /*user_data*/) 
 {
     // Handle the loaded image
-    InterlockedExchangePointer((void**)&g_img, (void*)(&img));
+    InterlockedExchangePointer((void**)&g_img, (void*)img);
 }
 
 void parse_export_table();
 
 int main()
 {
-    RegisterProxyCallback(proxy_load_cb);
+    RegisterProxyCallback(proxy_load_cb, nullptr);
     while (!g_img)
     {
         Sleep(1000);

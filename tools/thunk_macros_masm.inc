@@ -58,16 +58,26 @@ RESTORE_VOLATILES_X64 MACRO
     add     rsp,  FRAME_SIZE
 ENDM
 
-CALL_INIT_IF_NEEDED_X64 MACRO
-  IFDEF PROXY_INIT_LAZY
-    LOCAL after_init
-    cmp     byte ptr [g_reflect_ready], 0
-    jne     after_init
-      SAVE_VOLATILES_X64
-      call    __rl_init_once
-      RESTORE_VOLATILES_X64
+CALL_ENSURE_PROXY_INIT_X64 MACRO
+  LOCAL after_init
+  cmp     byte ptr [g_reflect_ready], 0
+  jne     after_init
+    SAVE_VOLATILES_X64
+    call    __rl_init_once
+    RESTORE_VOLATILES_X64
 after_init:
+ENDM
+
+CALL_INIT_THUNK_X64 MACRO
+  SAVE_VOLATILES_X64
+
+  IFDEF PROXY_INIT_LAZY
+    call    CALL_ENSURE_PROXY_INIT_X64
   ENDIF
+
+  nop
+    
+  RESTORE_VOLATILES_X64
 ENDM
 
 ELSE  
@@ -85,16 +95,26 @@ RESTORE_VOLATILES_X86 MACRO
     pop     ecx
 ENDM
 
-CALL_INIT_IF_NEEDED_X86 MACRO
-  IFDEF PROXY_INIT_LAZY
-    LOCAL after_init32
-    cmp     byte ptr [g_reflect_ready], 0
-    jne     after_init32
-      SAVE_VOLATILES_X86
-      call    __rl_init_once
-      RESTORE_VOLATILES_X86
+CALL_ENSURE_PROXY_INIT_X86 MACRO
+  LOCAL after_init32
+  cmp     byte ptr [g_reflect_ready], 0
+  jne     after_init32
+    SAVE_VOLATILES_X86
+    call    __rl_init_once
+    RESTORE_VOLATILES_X86
 after_init32:
+ENDM
+
+CALL_INIT_THUNK_X86 MACRO
+  SAVE_VOLATILES_X86
+
+  IFDEF PROXY_INIT_LAZY
+    CALL_ENSURE_PROXY_INIT_X86
   ENDIF
+
+  nop
+
+  RESTORE_VOLATILES_X86
 ENDM
 
 ENDIF ; RAX
@@ -107,12 +127,12 @@ THUNK MACRO name:req, rva:req, blob:=<g_reflect_blob>
     PUBLIC name
 name PROC
 IFDEF RAX
-    CALL_INIT_IF_NEEDED_X64
+    CALL_INIT_THUNK_X64
     lea     rax, blob
     add     rax, rva
     jmp     rax
 ELSE
-    CALL_INIT_IF_NEEDED_X86
+    CALL_INIT_THUNK_X86
     mov     eax, OFFSET blob
     add     eax, rva
     jmp     eax

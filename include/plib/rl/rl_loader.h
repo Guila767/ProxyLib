@@ -8,21 +8,35 @@
 
 #include "rl_status.h"
 
+#if !defined(__cplusplus)
+typedef enum { false = 0, true = 1 } bool;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct RL_TLS_STATE {
     BOOL        has_tls;          // does TLS directory exist?
-    DWORD       tls_index;        // index allocated via TlsAlloc (process-scope)
+    DWORD       tls_index;        // TLS_OUT_OF_INDEXES until allocated
     SIZE_T      template_size;    // (End - Start) + SizeOfZeroFill
-    SIZE_T      align;            // desired alignment (optional: >= 8/16)
+    SIZE_T      align;            // optional alignment hint
     PVOID       raw_start_va;     // VA (relocated) StartAddressOfRawData
     PVOID       raw_end_va;       // VA EndAddressOfRawData
     SIZE_T      zero_fill;        // SizeOfZeroFill
     PVOID*      p_index_va;       // VA where to write the index (AddressOfIndex)
     PVOID*      callbacks_va;     // VA of NULL-terminated array of callbacks
 } RL_TLS_STATE;
+
+typedef struct RL_UNWIND_STATE {
+#ifdef _WIN64
+    PRUNTIME_FUNCTION table;
+#else
+    PVOID             table;
+#endif
+    DWORD             count;
+    BOOL              registered;
+} RL_UNWIND_STATE;
 
 typedef struct RL_IMG_INFO {
     SIZE_T             size;            // Image size
@@ -35,19 +49,22 @@ typedef struct RL_IMAGE {
         RL_IMG_INFO        info;
         bool               is_image;
         union {
-            BYTE*            raw;       // raw file bytes (optional if caller provides already-parsed headers)
-            HMODULE          image;      // if loaded via LoadLibrary, you can provide the HMODULE here
+            BYTE*          raw;         // raw file bytes
+            HMODULE        image;       // deprecated path: image mapped by LoadLibrary
         } base;
         PIMAGE_DOS_HEADER  dos;
         PIMAGE_NT_HEADERS  nt;
     } src_image;
     RL_IMG_INFO        info;
-    BYTE*              base;           // destination base in memory (e.g., your .reflect)
+    BYTE*              base;           // destination base in memory (.reflect)
     PIMAGE_DOS_HEADER  dos;
     PIMAGE_NT_HEADERS  nt;
-    ULONG_PTR          delta;          // relocation delta = (ULONG_PTR)base - nt->OptionalHeader.ImageBase
+    ULONG_PTR          delta;          // relocation delta
     RL_TLS_STATE       tls;
+    RL_UNWIND_STATE    unwind;
+    BOOL               dllmain_called;
 } RL_IMAGE;
+
 
 typedef struct RL_OPTIONS {
     BOOL protect_final;        // apply final page protections by section characteristics
@@ -80,6 +97,8 @@ NTSTATUS RlMapImageAt(RL_IMAGE* img, void* target_base, size_t target_size);
 /// @param img The RL_IMAGE structure containing the image to relocate
 /// @return NTSTATUS code indicating success or failure
 NTSTATUS RlApplyRelocations(RL_IMAGE* img);
+
+NTSTATUS RlProcessLoadConfig(RL_IMAGE* img);
 
 /// @brief Build the import table for the loaded image
 /// @param img The RL_IMAGE structure containing the image
